@@ -133,7 +133,7 @@ npm install @nevware21/tripwire-globals --save-dev
 
 `"@nevware21/tripwire/globals"` (the same entry published from the core package) or a
 `/// <reference types="@nevware21/tripwire-globals" />` in any one file are equivalent -- see the
-[globals package README](../../globals/README.md). From this point every un-migrated
+[globals package README](https://github.com/nevware21/tripwire/blob/main/globals/README.md). From this point every un-migrated
 `expect(x).toBe(y)` fails to compile with
 `TS2339: Property 'toBe' does not exist on type 'IAssertInst'`, which is exactly the to-do list
 for section 4.
@@ -352,9 +352,10 @@ Tripwire does not read `jest.config.js`/`.ts`/`.mjs`, `jest.config.json`, a `"je
 `.tripwirerc.js`/`.cjs`, `tripwire.config.json`, or `tripwire.config.js`/`.cjs` in every
 directory from the cwd up to the filesystem root, plus a `~/.tripwirerc`-style file in the home
 directory, and merges them with the file closest to the cwd winning. The list-valued fields
-`spec`, `ignore`, `grep` and `require` are concatenated across levels, and the matching CLI
-flags append to them too; every other setting is replaced by a CLI flag, as is `reporters`
-(`--reporter` replaces rather than adds). See
+`spec`, `ignore`, `grep`, `require` and `allowedHosts` are concatenated across levels, and the
+matching CLI flags append to them too; every other setting is replaced by a CLI flag, as is
+`reporters` (`--reporter` replaces rather than adds), except `browserTheme`, which levels and
+`--browser-theme` merge part by part. See
 [Config Files](../test-runner.md#config-files-tripwirerc) for the full rules.
 
 **Before** (`jest.config.js`):

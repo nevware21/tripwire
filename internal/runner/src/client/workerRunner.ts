@@ -9,6 +9,7 @@
 import { isNumber } from "@nevware21/ts-utils";
 import { createReporter } from "../reporters";
 import { getSuitePartsFromNode, createAssertionLabel } from "../shared/suiteNames";
+import { addAssertionValues } from "../shared/assertionValues";
 import { installDefineRegistry, createRequire, getWorkerLoaderContext, setTripwireGlobals, buildSuite } from "../shared/moduleLoader";
 import { createSettingsGrepFilter, createSelectionFilter, applyFilters } from "../shared/filters";
 import { createBailListener } from "../shared/bailListener";
@@ -104,6 +105,10 @@ async function _handleDiscover(payload: any, settings: any): Promise<void> {
     }
 }
 
+// Set by the page's Stop: each suite and test not yet started is skipped at its start, so it is
+// reported skipped, never failed -- as the browser target's frame does
+let _stopRequested = false;
+
 export function startWorkerRunner(): void {
     _installWorkerConsoleBridge();
 
@@ -120,6 +125,14 @@ export function startWorkerRunner(): void {
             await _handleDiscover(payload, settings);
             return;
         }
+
+        // Arrives while a run is under way: the run reads it before each test it has yet to start
+        if (data.kind === "stop") {
+            _stopRequested = true;
+            return;
+        }
+
+        _stopRequested = false;
 
         try {
             const { tripwire, req } = _prepare(payload);
@@ -164,6 +177,13 @@ export function startWorkerRunner(): void {
                 if (!autoFinish) {
                     runner.addListener({
                         onStart: function(event: any, context: any) {
+                            // Stop skips (action 1) each suite (1) and test (2) yet to start: they never
+                            // ran, so they are skipped, not failed. Never a hook (3), so the after
+                            // hooks of what had started still clean up
+                            if (_stopRequested && (event === 1 || event === 2)) {
+                                return { action: 1, reason: "Run stopped by user" };
+                            }
+
                             const ctx = context && context.v;
                             if (event === 1) {
                                 (self as any).postMessage({
@@ -204,14 +224,14 @@ export function startWorkerRunner(): void {
                         },
                         onAssert: function(context: any) {
                             const actx = context && context.v;
-                            (self as any).postMessage({
+                            (self as any).postMessage(addAssertionValues({
                                 kind: "assert",
                                 suiteParts: currentTestRef ? currentTestRef.suiteParts : [],
                                 testName: currentTestRef ? currentTestRef.testName : "",
                                 passed: !!(actx && actx.passed),
                                 label: createAssertionLabel(actx),
                                 errorText: actx && actx.error ? String(actx.error.message || actx.error) : ""
-                            });
+                            }, actx && actx.error));
                         }
                     });
                 }

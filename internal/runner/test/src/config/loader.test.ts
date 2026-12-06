@@ -11,9 +11,11 @@ import * as os from "os";
 import * as path from "path";
 import { createRequire } from "module";
 import { assert, afterAll as selfAfterAll, beforeAll as selfBeforeAll } from "@nevware21/tripwire";
+import { objHasOwnProperty } from "@nevware21/ts-utils";
 import { DefaultConfigLoader, loadConfig, mergeConfigs } from "../../../src/config/loader";
 import { ILoadedConfig } from "../../../src/interfaces/ILoadedConfig";
 import { ITripwireConfig } from "../../../src/interfaces/ITripwireConfig";
+import { parseBrowserTheme } from "../../../src/shared/browserTheme";
 
 function loaded(config: any, filePath?: string): ILoadedConfig {
     return { filePath: filePath || "<test>", config: config as ITripwireConfig };
@@ -35,6 +37,54 @@ describe("config loader", () => {
             assert.equal(merged.target, "node", "keys the later config does not set should survive");
         });
 
+        it("should add a nearer config's allowedHosts to a farther one's", () => {
+            const merged: any = mergeConfigs([ loaded({ allowedHosts: [ "tests" ] }), loaded({ allowedHosts: [ ".app.github.dev" ] }) ]);
+
+            assert.deepEqual(merged.allowedHosts, [ "tests", ".app.github.dev" ]);
+        });
+
+        it("should merge browserTheme part by part, so a home config's color vision survives a project's zoom", () => {
+            const merged: any = mergeConfigs([
+                loaded({ browserTheme: "colorblind,dark" }),
+                loaded({ browserTheme: [ "125%" ] }),
+                loaded({ browserTheme: { scheme: "light" } })
+            ]);
+
+            assert.deepEqual(merged.browserTheme, { vision: "colorblind", scheme: "light", zoom: 125 });
+        });
+
+        it("should refuse a browserTheme that does not parse, naming the config file it is in", () => {
+            // Configs come from the home folder and every folder up to the project's: once merged,
+            // there would be no telling which one to fix
+            assert.throws(() => mergeConfigs([ loaded({ browserTheme: "neon" }, "/home/me/.tripwirerc"), loaded({ browserTheme: "dark" }) ]),
+                "Invalid browserTheme value in the tripwire config file '/home/me/.tripwirerc': unknown word \"neon\"");
+            assert.throws(() => mergeConfigs([ loaded({ browserTheme: "dark" }), loaded({ browserTheme: [ "huge" ] }, "/project/.tripwirerc.js") ]),
+                "Invalid browserTheme value in the tripwire config file '/project/.tripwirerc.js'");
+            assert.equal((mergeConfigs([ loaded({ browserTheme: "dim" }) ]) as any).browserTheme, "dim", "a single level is left as it was written");
+        });
+
+        it("should refuse a browserStyle that is not one, naming the config file it is in", () => {
+            assert.throws(() => mergeConfigs([ loaded({ browserStyle: "solarized" } as any, "/project/tripwire.config.json") ]),
+                "Invalid browserStyle value in the tripwire config file '/project/tripwire.config.json': solarized (expected classic or slate)");
+            assert.equal((mergeConfigs([ loaded({ browserStyle: "Slate" } as any) ]) as any).browserStyle, "Slate", "any case, which the run reads as slate");
+        });
+
+        it("should keep a farther browserTheme where a nearer config leaves it unset -- undefined, null or empty", () => {
+            // As a JavaScript config gives for an environment variable that is not set
+            [ undefined, null, "" ].forEach((unset) => {
+                const merged: any = mergeConfigs([ loaded({ browserTheme: "colorblind,dark" }), loaded({ browserTheme: unset }) ]);
+                assert.deepEqual(parseBrowserTheme(merged.browserTheme).theme, { vision: "colorblind", scheme: "dark" }, String(unset));
+            });
+        });
+
+        it("should take a __proto__ key in a JSON config as nothing, never as the merged config's prototype", () => {
+            const merged: any = mergeConfigs([ loaded(JSON.parse("{ \"timeout\": 10, \"__proto__\": { \"target\": \"browser\" } }")) ]);
+
+            assert.equal(Object.getPrototypeOf(merged), Object.prototype);
+            assert.isUndefined(merged.target);
+            assert.equal(merged.timeout, 10);
+        });
+
         it("should concatenate the array-valued keys rather than replacing them", () => {
             const merged: any = mergeConfigs([
                 loaded({ grep: ["a"], ignore: ["x"], spec: ["one"], require: ["r1"] }),
@@ -47,13 +97,34 @@ describe("config loader", () => {
             assert.deepEqual(merged.require, ["r1", "r2"]);
         });
 
-        it("should replace, not concatenate, an array-valued key set to a non-array", () => {
-            const merged: any = mergeConfigs([
-                loaded({ grep: ["a"] }),
-                loaded({ grep: "b" })
-            ]);
+        it("should take an array-valued key set to a single value as a list of one, in either order", () => {
+            assert.deepEqual((mergeConfigs([ loaded({ grep: ["a"] }), loaded({ grep: "b" }) ]) as any).grep, ["a", "b"]);
+            assert.deepEqual((mergeConfigs([ loaded({ grep: "a" }), loaded({ grep: ["b"] }) ]) as any).grep, ["a", "b"], "never the two run together as text");
+            assert.deepEqual((mergeConfigs([ loaded({ allowedHosts: "tests" } as any), loaded({ allowedHosts: [ ".app.github.dev" ] }) ]) as any).allowedHosts,
+                [ "tests", ".app.github.dev" ]);
+            assert.deepEqual((mergeConfigs([ loaded({ allowedHosts: [ "tests", undefined, null, "", " " ] } as any) ]) as any).allowedHosts, [ "tests", undefined, null, "", " " ],
+                "an unset or blank entry -- a JavaScript config's unset or empty environment variable -- is no error");
+        });
 
-            assert.equal(merged.grep, "b", "only real arrays are concatenated");
+        it("should refuse an allowedHosts entry that is not a host name, naming the config file it is in", () => {
+            assert.throws(() => mergeConfigs([ loaded({ allowedHosts: [ "tests", 8080 ] } as any, "/home/me/.tripwirerc"), loaded({ allowedHosts: "box" } as any) ]),
+                "Invalid allowedHosts entry in the tripwire config file '/home/me/.tripwirerc': an allowed host is a host name, not number");
+            assert.throws(() => mergeConfigs([ loaded({ allowedHosts: ".com" } as any, "/project/.tripwirerc") ]),
+                "Invalid allowedHosts entry in the tripwire config file '/project/.tripwirerc': \".com\" is a top-level domain");
+        });
+
+        it("should keep a farther list or browserStyle where a nearer config leaves it unset -- undefined, null or empty", () => {
+            [ undefined, null, "" ].forEach((unset) => {
+                const merged: any = mergeConfigs([
+                    loaded({ browserStyle: "slate", allowedHosts: [ "tests" ], spec: [ "a.test.ts" ] } as any),
+                    loaded({ browserStyle: unset, allowedHosts: unset, spec: unset } as any)
+                ]);
+                assert.equal(merged.browserStyle, "slate", String(unset));
+                assert.deepEqual(merged.allowedHosts, [ "tests" ], String(unset));
+                assert.deepEqual(merged.spec, [ "a.test.ts" ], String(unset));
+            });
+
+            assert.isFalse(objHasOwnProperty(mergeConfigs([ loaded({ browserStyle: null } as any) ]), "browserStyle"), "with nothing farther, nothing is set");
         });
 
         it("should not concatenate arrays under keys outside the array set", () => {

@@ -8,6 +8,8 @@
 
 import * as fs from "fs";
 import * as path from "path";
+import { ITimerHandler, scheduleTimeoutWith } from "@nevware21/ts-utils";
+import { runnerTimers } from "../shared/timers";
 import { IBrowserWorkerModuleGraph } from "./browser";
 
 export type InteractiveTarget = "browser" | "worker";
@@ -90,11 +92,11 @@ export function _watchPath(filePath: string): string {
  */
 export function watchFiles(filePaths: string[], onChange: () => void): { close(): void } {
     const watchers: fs.FSWatcher[] = [];
-    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let debounceTimer: ITimerHandler | null = null;
 
     function close() {
         if (debounceTimer) {
-            clearTimeout(debounceTimer);
+            debounceTimer.cancel();
             debounceTimer = null;
         }
 
@@ -110,10 +112,10 @@ export function watchFiles(filePaths: string[], onChange: () => void): { close()
 
     function scheduleChange() {
         if (debounceTimer) {
-            clearTimeout(debounceTimer);
+            debounceTimer.cancel();
         }
 
-        debounceTimer = setTimeout(() => {
+        debounceTimer = scheduleTimeoutWith(runnerTimers, () => {
             debounceTimer = null;
             onChange();
         }, 200);

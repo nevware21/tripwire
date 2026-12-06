@@ -10,7 +10,9 @@ import http from "node:http";
 import os from "node:os";
 import type { Socket } from "node:net";
 import { IPromise, createPromise, doAwait } from "@nevware21/ts-async";
-import { strSplit, arrForEach, strLower, strIndexOf, strSlice, strStartsWith, isError, asString, isString, objDefineProps } from "@nevware21/ts-utils";
+import {
+    strSplit, arrForEach, strLower, strIndexOf, strSlice, strStartsWith, isError, asString, isString, objCreate, objDefineProps, objHasOwnProperty
+} from "@nevware21/ts-utils";
 import { IServerContext } from "../interfaces/IServerContext";
 import { IServer } from "../interfaces/IServer";
 import { IServerHandler } from "../interfaces/IServerHandler";
@@ -22,6 +24,7 @@ import { _handleStatusRequest } from "./handlers/status";
 import { _assetHandler } from "./handlers/api/assets";
 import { _handleFileSystemRequest } from "./handlers/fs";
 import { _handleWellKnownRequest } from "./handlers/wellKnown";
+import { _printable, _refuseRequest, _shorten } from "./requestGuard";
 import { brightCyan, brightGreen, brightRed, brightYellow, cyan, gray } from "@nevware21/chromacon";
 
 /**
@@ -199,10 +202,19 @@ export function _startServer(context: IServerContext): IPromise<IServer> {
     let _serverUrl = "";
     let _serverPort = 0;
     const serverActions = _createServerActions(context);
-    const actionMap: { [action: string]: IServerHandler } = {};
+    // No prototype: a request for /constructor or /toString names no action, rather than finding
+    // Object's own and hanging on a handler that never answers
+    const actionMap: { [action: string]: IServerHandler } = objCreate(null);
     arrForEach(serverActions, (action) => {
         actionMap[action.name] = action.handler;
     });
+
+    // The names refused requests were sent to, each said once with how to allow it -- up to a few: a
+    // page pointed at this machine by one name after another (a wildcard's) is not one anyone will allow
+    const _refusedHosts: { [host: string]: boolean } = objCreate(null);
+    let _refusedHostCount = 0;
+    let _moreRefusedSaid = false;
+    const _MAX_REFUSED_HOSTS_SAID = 5;
 
     // Node's `http.Server.close()` only stops accepting *new* connections -- it does nothing
     // to end existing ones, and its callback doesn't fire until every open socket has closed
@@ -272,10 +284,13 @@ export function _startServer(context: IServerContext): IPromise<IServer> {
                 actionUrl = strSlice(actionUrl, 1);
             }
 
-            // Extract the first part of the path as the action.
+            // Extract the first part of the path as the action, lowercased to look it up -- and kept as
+            // it was asked for, for the project's own folder of that name (see the fallback below)
+            let actionSegment = "";
             let idx = strIndexOf(actionUrl, "/");
             if (idx !== -1) {
-                action = strLower(strSlice(actionUrl, 0, idx));
+                actionSegment = strSlice(actionUrl, 0, idx);
+                action = strLower(actionSegment);
                 actionUrl = strSlice(actionUrl, idx);
             } else {
                 const singleSegment = strLower(actionUrl);
@@ -300,10 +315,9 @@ export function _startServer(context: IServerContext): IPromise<IServer> {
                 }
             }
 
-            if (method === "GET" && action === "src") {
-                action = "__tripwire__";
-                actionUrl = "/src" + actionUrl;
-            }
+            // A "/src/..." request -- the runner's own UX sources, which its scripts' source maps name,
+            // or the project's own src folder -- is the fallback's below: the context's assets are asked
+            // first, and the project's files and folders are served where they have none of that name
 
             let request: IServerRequest = {
                 server: theServer as IServer,
@@ -323,7 +337,8 @@ export function _startServer(context: IServerContext): IPromise<IServer> {
 
             // Verbose request logging: wrap res.end to emit method + URL + status code.
             if (context.verbose) {
-                const verboseUrl = req.url || "/";
+                // Whole, as a log asked for says what was served -- a deep path goes on -- but printable
+                const verboseUrl = _printable(asString(req.url || "/"));
                 const origEnd = res.end.bind(res);
                 (res as any).end = function(...args: any[]) {
                     const code = res.statusCode;
@@ -333,6 +348,38 @@ export function _startServer(context: IServerContext): IPromise<IServer> {
                     context.logMsg(gray("[http] " + method + " " + verboseUrl + " ") + codeStr);
                     return origEnd(...args);
                 };
+            }
+
+            // Every request must be sent to one of this machine's names, and every POST -- a run's result,
+            // its log, an Appearance choice -- be the runner's own page's, before any handler sees it (see
+            // _refuseRequest)
+            const refused = _refuseRequest(req, method, context.bindAddress, context.allowedHosts);
+            if (refused) {
+                if (refused.reachedAs !== undefined && !objHasOwnProperty(_refusedHosts, refused.reachedAs)) {
+                    if (_refusedHostCount < _MAX_REFUSED_HOSTS_SAID) {
+                        // Once for each name: a page reached by it cannot load until it is allowed
+                        _refusedHosts[refused.reachedAs] = true;
+                        _refusedHostCount++;
+                        context.logMsg(brightYellow("Refused " + method + " " + _shorten(_printable(asString(req.url || "/"))) + ": " + refused.error));
+                    } else if (!_moreRefusedSaid) {
+                        // And no more names kept: a flood of them is not to grow anything
+                        _moreRefusedSaid = true;
+                        context.logMsg(brightYellow("Refused requests to further names are not shown"));
+                    }
+                }
+
+                res.statusCode = refused.status;
+                if (method === "POST") {
+                    // As the page reads an answer to what it sent
+                    res.setHeader("content-type", "application/json; charset=utf-8");
+                    res.end(JSON.stringify({ error: refused.error }));
+                } else {
+                    // As a browser shows it, to whoever opened the page by that name
+                    res.setHeader("content-type", "text/plain; charset=utf-8");
+                    res.end(refused.error);
+                }
+
+                return;
             }
 
             // A bare top-level path segment that isn't a registered action (eg. a root-level
@@ -357,8 +404,11 @@ export function _startServer(context: IServerContext): IPromise<IServer> {
                 });
             } else {
                 // Fallback: serve project files from the root (no /fs/ prefix needed).
-                // Reconstruct the full path so the filesystem handler can resolve it.
-                request.actionUrl = "/" + (action ? action + actionUrl : actionUrl).replace(/^\/+/, "");
+                // Reconstruct the full path so the filesystem handler can resolve it, with the first
+                // folder in the case it was asked for: "/Tests/a.js" is not "/tests/a.js" on a
+                // case-sensitive file system, nor in the context's assets
+                const segment = action && strLower(actionSegment) === action ? actionSegment : action;
+                request.actionUrl = "/" + (segment ? segment + actionUrl : actionUrl).replace(/^\/+/, "");
 
                 // Give the context's asset registry (e.g. the browser/worker runner's
                 // wrapped module scripts, now served at URLs that mirror the real project

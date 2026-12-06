@@ -118,6 +118,22 @@ Consider switching to `@nevware21/tripwire` for:
 - Comprehensive support from ES5+ for broad compatibility
 - Tested in Node.js, browsers, and Web Workers
 
+The shim is a layer over `@nevware21/tripwire`, which it needs at runtime and does not contain:
+
+- With a bundler or in Node, `@nevware21/tripwire` is installed with it as a dependency, and
+  `require`d or imported as any other.
+- Loaded as a script, core's own bundle comes first, and the shim's after it -- `tripwire-chai.js`
+  (or `.min.js`) reads core from the `nevware21.tripwire` global that `tripwire.js` defines, and
+  on its own fails at first use:
+
+  ```html
+  <script src="node_modules/@nevware21/tripwire/bundle/es5/iife/tripwire.min.js"></script>
+  <script src="node_modules/@nevware21/tripwire-chai/bundle/es5/iife/tripwire-chai.min.js"></script>
+  ```
+
+- Each release of the shim names the exact core release it was built against, so the two are
+  installed and updated as a pair.
+
 ## Contributing
 
 See [Contributing Guide](https://github.com/nevware21/tripwire/blob/main/CONTRIBUTING.md)

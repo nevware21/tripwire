@@ -8,6 +8,7 @@
 
 import { BrowserLaunchMode, TestTarget } from "@nevware21/tripwire";
 import { BrowserUiStyle } from "../ux/types/BrowserUiStyle";
+import { IBrowserUiTheme } from "../ux/types/BrowserUiTheme";
 
 /**
  * The parsed command-line arguments for the runner.
@@ -54,6 +55,12 @@ export interface IParsedArgs {
      * The browser UI style.
      */
     browserStyle?: BrowserUiStyle;
+
+    /**
+     * How the interactive browser page looks when it opens (`--browser-theme`, over the config file's
+     * `browserTheme`).
+     */
+    browserTheme?: IBrowserUiTheme;
 
     /**
      * Whether to compile the tests before running.
@@ -226,6 +233,13 @@ export interface IParsedArgs {
      * means.
      */
     bindAddress?: string;
+
+    /**
+     * The host names the interactive page may also be reached by, from the config files and
+     * `--allowed-host`, lower case and without a trailing dot (see `parseAllowedHost` in hostNames.ts).
+     * See `ITripwireConfig.allowedHosts`.
+     */
+    allowedHosts?: string[];
 
     /**
      * Whether to disable the built-in static file server when running in browser mode.

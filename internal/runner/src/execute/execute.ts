@@ -9,7 +9,7 @@
 import * as path from "path";
 import * as fs from "fs";
 import { builtinModules, createRequire } from "module";
-import { bold, brightCyan, cyan, gray, green, red, yellow } from "@nevware21/chromacon";
+import { bold, brightCyan, cyan, gray, green, red, replaceAnsi, yellow } from "@nevware21/chromacon";
 import { IHookFailure } from "@nevware21/tripwire";
 import { _assertReporterTargetSupport, _createReporter } from "./reporter";
 import { clearWalkCache, findMatchingFiles } from "../internal/globMatcher";
@@ -24,7 +24,8 @@ import { _containsTypeScript } from "../internal/containsTypeScript";
 import { _installGlobalApi } from "../internal/applyGlobal";
 import { createGrepFilter, applyFilters } from "../shared/filters";
 import { createBailListener } from "../shared/bailListener";
-import { arrForEach, arrMap } from "@nevware21/ts-utils";
+import { mergeBrowserThemes } from "../shared/browserTheme";
+import { arrForEach, arrMap, asString, strIndexOf } from "@nevware21/ts-utils";
 import { _resolveServerPolicy } from "../internal/resolveServerPolicy";
 import { _createRunnerHost } from "./runnerHost";
 import { _loadUxProvider } from "../client/loadUxProvider";
@@ -33,6 +34,7 @@ import { _findUncheckedFiles, _formatTypeCheckScope } from "../internal/typeChec
 import { _isUserError, _userError } from "../internal/userError";
 import { _resolveBrowserDependency, _runInteractiveBrowserTarget, IBrowserWorkerModuleGraph, IGraphBuilders } from "./browser";
 import { _startBrowserRunnerSession } from "./browserRunner";
+import { createUiSettingsStore } from "./uiSettings";
 import { watchFiles } from "./targetSessionCache";
 import { _launchPuppeteerBrowser, _runPuppeteerOnce, _runPuppeteerTarget, _warmUpPuppeteerBrowser } from "./puppeteer";
 import { _startGraphWorker } from "./graphWorker";
@@ -481,12 +483,17 @@ async function _executeNodeOnce(tripwire: ITripwireModule, parsed: any): Promise
 
     let sharedServer: IServer | null = null;
     let restoreRunnerConfig: (() => void) | null = null;
+    const createHelp = uxProvider.createHelpHtml;
 
     try {
         if (serverPolicy.shouldStartServer) {
             sharedServer = await _startServer({
-                logMsg: () => {
-                    // Node test runs use this as a shared background API server.
+                logMsg: (msg) => {
+                    // Node test runs use this as a shared background API server, whose address is not
+                    // the run's to show -- but a request it refused is, with the name to allow
+                    if (strIndexOf(replaceAnsi(asString(msg), ""), "Refused ") === 0) {
+                        console.log(msg);
+                    }
                 },
                 getHomePageHtml: () => "<html><body>Tripwire Node Runner</body></html>",
                 getApiHandler: () => undefined,
@@ -496,11 +503,18 @@ async function _executeNodeOnce(tripwire: ITripwireModule, parsed: any): Promise
                 },
                 verbose: false,
                 bindAddress: parsed.bindAddress,
+                allowedHosts: parsed.allowedHosts,
                 fsRoot: parsed.serverRoot ? path.resolve(parsed.serverRoot) : process.cwd(),
                 browserStyle: parsed.browserStyle || "classic",
                 getFsListingHtml: (style, relativePath, entries, extraHtml) => {
-                    return uxProvider.createFsDirListingHtml(style as any, relativePath, entries, extraHtml);
-                }
+                    // Drawn as the runner page would be: the run's theme, with the project's Appearance choices over it
+                    const theme = mergeBrowserThemes(parsed.browserTheme, createUiSettingsStore(process.cwd(), parsed.browserTheme).chosen());
+                    return uxProvider.createFsDirListingHtml(style as any, relativePath, entries, extraHtml, theme);
+                },
+                getHelpPageHtml: createHelp ? () => {
+                    const theme = mergeBrowserThemes(parsed.browserTheme, createUiSettingsStore(process.cwd(), parsed.browserTheme).chosen());
+                    return createHelp.call(uxProvider, parsed.browserStyle || "classic", theme);
+                } : undefined
             });
         }
 

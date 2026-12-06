@@ -503,7 +503,7 @@ A module that exports none of `onStart`, `onDone` or `onAssert` fails the run wi
 saying so, rather than being registered as a reporter that silently prints nothing.
 
 [Test Execution Flow](test-execution-flow.md) describes the events and what each context carries;
-the [built-in reporters](../internal/runner/src/reporters/) are the worked examples.
+the [built-in reporters](https://github.com/nevware21/tripwire/tree/main/internal/runner/src/reporters) are the worked examples.
 
 ### Selecting one
 

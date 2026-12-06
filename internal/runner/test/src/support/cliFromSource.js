@@ -50,6 +50,7 @@ function _textModule(ext, read) {
 
 _textModule(".html", (filename) => fs.readFileSync(filename, "utf8"));
 _textModule(".css", (filename) => fs.readFileSync(filename, "utf8"));
+_textModule(".md", (filename) => fs.readFileSync(filename, "utf8"));
 _textModule(".ico", (filename) => fs.readFileSync(filename).toString("base64"));
 
 // A throwaway transpile, just long enough to load the runner's own compile module, which then installs

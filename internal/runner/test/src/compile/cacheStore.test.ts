@@ -15,6 +15,7 @@ import {
     lockSignatures, optionsFingerprint, pruneEmitCache, readEmitCache, readProgramManifest, resetCacheDirs, writeEmitCache,
     writeProgramManifest
 } from "../../../src/compile/cacheStore";
+import { tempIsTheMachines } from "../support/tempFolder";
 
 function _tempDir(name: string): string {
     const dir = path.join(os.tmpdir(), "tripwire-cachestore-test", name + "-" + process.pid + "-" + Math.random().toString(36).substring(2));
@@ -309,12 +310,17 @@ describe("compile cacheStore", () => {
             }
         });
 
-        it("should fall back outside the project when there is no node_modules", () => {
+        it("should fall back outside the project when there is no node_modules", function () {
             const dir = _tempDir("nonm");
             try {
                 resetCacheDirs();
 
                 const cacheDir = getCacheDir(dir);
+                if (cacheDir === null && tempIsTheMachines()) {
+                    // A Windows service's temp folder is the machine's, where no cache is kept (the
+                    // test below): there is no fallback to check here
+                    this.skip();
+                }
 
                 assert.isString(cacheDir);
                 assert.isTrue(cacheDir.indexOf(path.resolve(dir)) !== 0,
@@ -335,6 +341,83 @@ describe("compile cacheStore", () => {
                 resetCacheDirs();
                 _rm(a);
                 _rm(b);
+            }
+        });
+
+        it("should use no temp folder cache for a Windows service, whose temp folder is the machine's", function () {
+            if (process.platform !== "win32") {
+                // Only Windows gives a service the machine's own temp folder
+                this.skip();
+            }
+
+            const dir = _tempDir("service");
+            const temp = { TEMP: process.env.TEMP, TMP: process.env.TMP };
+            const systemRoot = process.env.SystemRoot || process.env.windir || "C:\\Windows";
+            // A temp folder of the test's own, as a user has: never the run's own, which may itself be
+            // the machine's when this suite runs as a service
+            const ownTemp = _tempDir("own-temp");
+            // An environment variable set to undefined becomes the string "undefined": an unset one is deleted
+            const setTemp = (value: string | undefined) => {
+                [ "TEMP", "TMP" ].forEach((name) => {
+                    if (value === undefined) {
+                        delete process.env[name];
+                    } else {
+                        process.env[name] = value;
+                    }
+                });
+            };
+            try {
+                [ path.join(systemRoot, "Temp"), path.join(systemRoot, "SystemTemp"), path.join(systemRoot, ".tmp"), systemRoot ].forEach((shared) => {
+                    setTemp(shared);
+                    resetCacheDirs();
+                    assert.isNull(getCacheDir(dir), "under " + shared + ", any user could have made the folder first");
+                });
+
+                setTemp(ownTemp);
+                resetCacheDirs();
+                assert.isString(getCacheDir(dir), "while a user's own temp folder is used as ever");
+            } finally {
+                process.env.TEMP = temp.TEMP;
+                process.env.TMP = temp.TMP;
+                if (temp.TEMP === undefined) {
+                    delete process.env.TEMP;
+                }
+                if (temp.TMP === undefined) {
+                    delete process.env.TMP;
+                }
+                resetCacheDirs();
+                _rm(dir);
+                _rm(ownTemp);
+            }
+        });
+
+        // Where users share the temp folder (posix): another user could make the directory first,
+        // under a name anyone can work out, and so write the JavaScript a later run executes
+        it("should make the fallback directory this user's alone, and use none that others may write to", function () {
+            if (typeof process.getuid !== "function") {
+                // Windows: the temp folder is the user's own, with no owner or mode to check
+                this.skip();
+            }
+
+            const dir = _tempDir("shared-tmp");
+            let cacheDir: string | null = null;
+            try {
+                resetCacheDirs();
+                cacheDir = getCacheDir(dir);
+
+                assert.isString(cacheDir);
+                assert.includes(path.basename(cacheDir), "-" + process.getuid() + "-", "named for the user");
+                assert.equal(fs.statSync(cacheDir).mode & 0o077, 0, "made for the user alone");
+
+                fs.chmodSync(cacheDir, 0o777);
+                resetCacheDirs();
+                assert.isNull(getCacheDir(dir), "one that others may write to is not used: no cache, rather than theirs");
+            } finally {
+                resetCacheDirs();
+                _rm(dir);
+                if (cacheDir) {
+                    _rm(cacheDir);
+                }
             }
         });
     });

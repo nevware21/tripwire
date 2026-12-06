@@ -20,17 +20,27 @@ interface ILogEntry {
     message?: string;
 }
 
+// The longest batch of log lines kept, in MB: far more than a page sends at once, and close to the
+// longest string Node can hold. Only the runner's own page can send one (see _refuseRequest)
+const _MAX_LOG_MB = 512;
+
 /**
- * Creates an API handler that responds with a JavaScript payload.
- * @param fetchScript A function that returns the JavaScript code to send in the response,
- * either as a string or a promise that resolves to a string.
- * @returns An API handler function.
+ * The page's `api/log`: a POST of `{ entries: [{ level, message }] }`, or of one entry, writes each
+ * entry's message to the runner's output; a body that is not JSON, though sent as JSON, is written as
+ * it is. The server has already refused a POST that is not the page's own (see _refuseRequest).
  */
 export function logApiHandler(request: IServerRequest): IPromise<void> | void {
     const res = request.res;
 
     if (request.method.isPost) {
-        return doAwait(_readRequestBody(request), (body) => {
+        return doAwait(_readRequestBody(request, _MAX_LOG_MB * 1024 * 1024), (body) => {
+            if (body === null) {
+                request.context.logMsg("(the page's log lines were not shown: they are longer than " + _MAX_LOG_MB + " MB)");
+                res.statusCode = 413;
+                res.end();
+                return;
+            }
+
             let msg: ILogMessage = {};
             try {
                 msg = body ? JSON.parse(body) : {} as ILogMessage;
@@ -45,7 +55,6 @@ export function logApiHandler(request: IServerRequest): IPromise<void> | void {
 
             const entries: ILogEntry[] = msg && isArray(msg.entries) ? msg.entries : [msg as ILogEntry];
             arrForEach(entries, (entry) => {
-                const level = entry && entry.level ? asString(entry.level) : "log";
                 const message = entry && entry.message !== undefined ? asString(entry.message) : "";
 
                 request.context.logMsg(message);
