@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1343" height="548" viewBox="0 0 1343 548" role="img" aria-label="Coverage of tripwire&#39;s core: --coverage in Chrome, nyc and coverage-report on node">
+  <title>Coverage of tripwire&#39;s core: --coverage in Chrome, nyc and coverage-report on node</title>
+  <rect width="1343" height="548" rx="8" fill="#0d1117"/>
+  <text font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="14" xml:space="preserve">
+    <tspan x="16.0" y="28" fill="#8b949e">$</tspan><tspan x="24.4" y="28" fill="#c9d1d9"> npx tripwire --target browser --coverage --coverage-reporter text-summary -p test/tsconfig.test.json --reporter min &quot;test/src/!(node|worker)/**/*.test.ts&quot;</tspan>
+    <tspan x="16.0" y="48" fill="#39c5cf">Launching </tspan><tspan x="100.0" y="48" fill="#56d4dd">browser</tspan><tspan x="158.8" y="48" fill="#39c5cf"> target via Puppeteer...</tspan>
+    <tspan x="16" y="68"> </tspan>
+    <tspan x="16.0" y="88" fill="#c9d1d9">  </tspan><tspan x="32.8" y="88" fill="#3fb950">2928 passing</tspan><tspan x="133.6" y="88" fill="#c9d1d9">  </tspan><tspan x="150.4" y="88" fill="#d29922">1 skipped</tspan><tspan x="226.0" y="88" fill="#c9d1d9">  </tspan><tspan x="242.8" y="88" fill="#8b949e">(4.70s)</tspan>
+    <tspan x="16" y="108"> </tspan>
+    <tspan x="16.0" y="128" fill="#8b949e">Wrote coverage:</tspan><tspan x="142.0" y="128" fill="#c9d1d9"> </tspan><tspan x="150.4" y="128" fill="#56d4dd">./coverage/browser/coverage-final.json</tspan>
+    <tspan x="16" y="148"> </tspan>
+    <tspan x="16.0" y="168" fill="#c9d1d9">=============================== Coverage summary ===============================</tspan>
+    <tspan x="16.0" y="188" fill="#3fb950" font-weight="bold">Statements   : 96.01% ( 5111/5323 )</tspan>
+    <tspan x="16.0" y="208" fill="#3fb950" font-weight="bold">Branches     : 87.11% ( 2217/2545 )</tspan>
+    <tspan x="16.0" y="228" fill="#3fb950" font-weight="bold">Functions    : 97.12% ( 810/834 )</tspan>
+    <tspan x="16.0" y="248" fill="#3fb950" font-weight="bold">Lines        : 96% ( 5025/5234 )</tspan>
+    <tspan x="16.0" y="268" fill="#c9d1d9">================================================================================</tspan>
+    <tspan x="16" y="288"> </tspan>
+    <tspan x="16.0" y="308" fill="#8b949e">$</tspan><tspan x="24.4" y="308" fill="#c9d1d9"> npx nyc tripwire -p test/tsconfig.test.json --reporter min &quot;test/src/!(browser|worker)/**/*.test.ts&quot;</tspan>
+    <tspan x="16.0" y="328" fill="#c9d1d9">  </tspan><tspan x="32.8" y="328" fill="#3fb950">2928 passing</tspan><tspan x="133.6" y="328" fill="#c9d1d9">  </tspan><tspan x="150.4" y="328" fill="#d29922">2 skipped</tspan><tspan x="226.0" y="328" fill="#c9d1d9">  </tspan><tspan x="242.8" y="328" fill="#8b949e">(6.90s)</tspan>
+    <tspan x="16" y="348"> </tspan>
+    <tspan x="16.0" y="368" fill="#8b949e">$</tspan><tspan x="24.4" y="368" fill="#c9d1d9"> npx tripwire coverage-report --coverage-reporter text-summary</tspan>
+    <tspan x="16.0" y="388" fill="#8b949e">Coverage (erased-coverage-mode: </tspan><tspan x="284.8" y="388" fill="#56d4dd">full</tspan><tspan x="318.4" y="388" fill="#8b949e">):</tspan>
+    <tspan x="16" y="408"> </tspan>
+    <tspan x="16.0" y="428" fill="#c9d1d9">=============================== Coverage summary ===============================</tspan>
+    <tspan x="16.0" y="448" fill="#3fb950" font-weight="bold">Statements   : 92.86% ( 4956/5337 )</tspan>
+    <tspan x="16.0" y="468" fill="#3fb950" font-weight="bold">Branches     : 83.18% ( 2122/2551 )</tspan>
+    <tspan x="16.0" y="488" fill="#3fb950" font-weight="bold">Functions    : 93.07% ( 780/838 )</tspan>
+    <tspan x="16.0" y="508" fill="#3fb950" font-weight="bold">Lines        : 92.84% ( 4864/5239 )</tspan>
+    <tspan x="16.0" y="528" fill="#c9d1d9">================================================================================</tspan>
+  </text>
+</svg>

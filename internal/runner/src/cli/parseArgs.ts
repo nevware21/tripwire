@@ -15,6 +15,10 @@
 
 import { loadConfig } from "../config/loader";
 import { ITripwireConfig } from "../interfaces/ITripwireConfig";
+import { IBrowserUiTheme } from "../ux/types/BrowserUiTheme";
+import { mergeBrowserThemes, parseBrowserTheme } from "../shared/browserTheme";
+import { asString, isArray, isString, strLower, strSplit, strStartsWith, strTrim } from "@nevware21/ts-utils";
+import { parseAllowedHost } from "../server/hostNames";
 import { REPORTER_NAMES } from "../reporters";
 import { _REPORTER_MODULE_PREFIX, _isReporterModuleSpec } from "../internal/reporterSpec";
 
@@ -131,10 +135,53 @@ export function _parseArgs(args: string[], config?: ITripwireConfig) {
     let projectFromCli = false;
     let target = fileConfig.target || "node";
     let browserLaunch = fileConfig.browserLaunch || "puppeteer";
-    let browserStyle = fileConfig.browserStyle || "classic";
+    let browserStyle = fileConfig.browserStyle ? strLower(asString(fileConfig.browserStyle)) : "classic";
+    // Checked as --browser-style is: the page's class and stylesheet are chosen by it
+    if (browserStyle !== "classic" && browserStyle !== "slate") {
+        return {
+            error: "Invalid browserStyle value in the config file: " + fileConfig.browserStyle + " (expected classic or slate)"
+        };
+    }
+
+    // How the interactive page looks: the config file's, with --browser-theme's parts in place of
+    // the ones it names. An unknown word is an error rather than silently ignored.
+    let browserTheme: IBrowserUiTheme | undefined;
+    if (fileConfig.browserTheme !== undefined && fileConfig.browserTheme !== null) {
+        const configTheme = parseBrowserTheme(fileConfig.browserTheme);
+        if (configTheme.error) {
+            return {
+                error: "Invalid browserTheme value in the config file: " + configTheme.error
+            };
+        }
+
+        browserTheme = configTheme.theme;
+    }
+
     let uxProvider = fileConfig.uxProvider;
     let serverRoot = fileConfig.serverRoot || "";
     let bindAddress = fileConfig.bindAddress || "";
+
+    // The names the interactive page may also be reached by: the config files', with each
+    // --allowed-host added (see ITripwireConfig.allowedHosts)
+    const allowedHosts: string[] = [];
+    const configHosts: any = fileConfig.allowedHosts;
+    const configHostList: any[] = configHosts === undefined || configHosts === null ? [] : (isArray(configHosts) ? configHosts : [ configHosts ]);
+    for (let hp = 0; hp < configHostList.length; hp++) {
+        if (configHostList[hp] === undefined || configHostList[hp] === null || (isString(configHostList[hp]) && !strTrim(configHostList[hp]))) {
+            // An unset or blank entry (a JavaScript config's unset or empty environment variable) is no
+            // value, as a blank name among --allowed-host's is not
+            continue;
+        }
+
+        const allowed = parseAllowedHost(configHostList[hp]);
+        if (allowed.error) {
+            return {
+                error: "Invalid allowedHosts entry in the config file: " + allowed.error
+            };
+        }
+
+        allowedHosts.push(allowed.host);
+    }
     let noServer = !!fileConfig.noServer;
     // Defaults on for both browser and worker, any --browser-launch mode: see
     // browserRunner.ts's own doc comment on why bundling no longer trades away real DevTools
@@ -530,6 +577,32 @@ export function _parseArgs(args: string[], config?: ITripwireConfig) {
             continue;
         }
 
+        if (value === "--allowed-host" || strStartsWith(value, "--allowed-host=")) {
+            const consumed = _consumeValue("allowed-host", value, lp);
+            if (consumed.error) {
+                return {
+                    error: consumed.error
+                };
+            }
+
+            const names = strSplit(consumed.value || "", ",");
+            for (let ni = 0; ni < names.length; ni++) {
+                if (strTrim(names[ni])) {
+                    const allowed = parseAllowedHost(names[ni]);
+                    if (allowed.error) {
+                        return {
+                            error: "Invalid value for --allowed-host: " + allowed.error
+                        };
+                    }
+
+                    allowedHosts.push(allowed.host);
+                }
+            }
+
+            lp = consumed.nextIndex;
+            continue;
+        }
+
         if (value === "--no-server") {
             noServer = true;
             continue;
@@ -620,6 +693,26 @@ export function _parseArgs(args: string[], config?: ITripwireConfig) {
             }
 
             browserStyle = style;
+            lp = consumed.nextIndex;
+            continue;
+        }
+
+        if (value === "--browser-theme" || value.indexOf("--browser-theme=") === 0) {
+            const consumed = _consumeValue("browser-theme", value, lp);
+            if (consumed.error) {
+                return {
+                    error: consumed.error
+                };
+            }
+
+            const cliTheme = parseBrowserTheme(consumed.value || "");
+            if (cliTheme.error) {
+                return {
+                    error: "Invalid value for --browser-theme: " + cliTheme.error
+                };
+            }
+
+            browserTheme = mergeBrowserThemes(browserTheme, cliTheme.theme);
             lp = consumed.nextIndex;
             continue;
         }
@@ -856,6 +949,7 @@ export function _parseArgs(args: string[], config?: ITripwireConfig) {
         target,
         browserLaunch,
         browserStyle,
+        browserTheme,
         uxProvider,
         compile: compile !== undefined ? compile : false,
         strictTypeCheck,
@@ -887,6 +981,7 @@ export function _parseArgs(args: string[], config?: ITripwireConfig) {
         preload,
         serverRoot: serverRoot || undefined,
         bindAddress: bindAddress || undefined,
+        allowedHosts: allowedHosts.length ? allowedHosts : undefined,
         noServer: !!noServer,
         bundle
     };

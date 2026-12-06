@@ -6,14 +6,17 @@
  * Licensed under the MIT license.
  */
 
+import { ITimerHandler, scheduleTimeoutWith } from "@nevware21/ts-utils";
+import { runnerTimers } from "../../../shared/timers";
 import { logsEl } from "./dom";
 import { MAX_LOG_LINES } from "./shared";
 import { logDomQueue, logSendQueue } from "./state";
 import { safeToString, resolveUrl, _wasAtBottom, _stickToBottom } from "./utils";
+import { appendAnsiSegments, toAnsiSegments } from "./ansi";
 
 let logFlushScheduled = false;
 let sendFlushScheduled = false;
-let sendTimerId: ReturnType<typeof setTimeout> | null = null;
+let sendTimer: ITimerHandler | null = null;
 // Resolves once every currently-queued (and, transitively, every subsequently-queued-while-
 // flushing) log entry has actually been POSTed -- or attempted -- to /api/log. AUTO_FINISH
 // (puppeteer/headless) mode awaits this (see flushLogsNow) before reporting the run's result,
@@ -36,8 +39,8 @@ export function queueLog(level: any, message: any) {
 
     if (!sendFlushScheduled) {
         sendFlushScheduled = true;
-        sendTimerId = setTimeout(function() {
-            sendTimerId = null;
+        sendTimer = scheduleTimeoutWith(runnerTimers, function() {
+            sendTimer = null;
             flushChain = flushChain.then(_drainLogSendQueue);
         }, 50);
     }
@@ -52,11 +55,28 @@ function flushLogDomQueue() {
     var shouldStick = _wasAtBottom(logsEl);
     var fragment = document.createDocumentFragment();
 
+    // Only the newest MAX_LOG_LINES can stay in the panel, so the rest are not drawn at all -- a run
+    // that logs in a loop, or a tab in the background that skipped its frames, would otherwise parse
+    // and build every queued line in one frame only to remove almost all of them again
+    if (logDomQueue.length > MAX_LOG_LINES) {
+        logDomQueue.splice(0, logDomQueue.length - MAX_LOG_LINES);
+    }
+
     while (logDomQueue.length) {
         var entry = logDomQueue.shift() as any;
         var line = document.createElement("div");
+        // In the colours the CLI's terminal shows the same line in. A reporter's blank spacing
+        // line -- which may still carry a colour reset -- stays blank, without the level tag.
+        var segments = toAnsiSegments(String(entry.message));
+        var blank = !segments.some(function(segment) {
+            return !!segment.text.trim();
+        });
         line.className = "log-line log-" + entry.level;
-        line.textContent = "[" + entry.level + "] " + entry.message;
+        line.textContent = blank ? "" : "[" + entry.level + "] ";
+        if (!blank) {
+            appendAnsiSegments(line, segments);
+        }
+
         fragment.appendChild(line);
     }
 
@@ -109,9 +129,9 @@ function _drainLogSendQueue(): Promise<void> {
  * from under the normal 50ms-debounced flush before it ever fires.
  */
 export function flushLogsNow(): Promise<void> {
-    if (sendTimerId !== null) {
-        clearTimeout(sendTimerId);
-        sendTimerId = null;
+    if (sendTimer !== null) {
+        sendTimer.cancel();
+        sendTimer = null;
     }
 
     flushChain = flushChain.then(_drainLogSendQueue);

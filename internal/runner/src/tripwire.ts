@@ -16,6 +16,7 @@ import { _parseArgs, _REPORTER_NAMES } from "./cli/parseArgs";
 import { _reportCliError, _setDebugStack, _wantsDebugStack } from "./cli/errorReport";
 import { _isUserError, _userError, _userErrorHints } from "./internal/userError";
 import { _setGraphTypeCheck } from "./execute/compile";
+import { browserThemeHelp } from "./shared/browserTheme";
 
 // Deliberately lazy (called just before _execute() below, not at module load time): the
 // opt-in TRIPWIRE_PREFER_SOURCE branch needs `parsed.project` (the *test* project's own
@@ -147,6 +148,7 @@ function _printUsage() {
     console.log("  --env <node|browser|worker> Alias for --target");
     console.log("  --browser-launch <mode[:style]> Browser launch mode for browser/worker targets (mode: puppeteer|open|manual; style: classic|slate)");
     console.log("  --browser-style <classic|slate> Browser UI style for interactive mode (default: classic)");
+    console.log("  --browser-theme <list>     " + browserThemeHelp());
     console.log("  --ux-provider <module>     Custom browser UX provider module, overriding the built-in one");
     console.log("  --open-browser              Alias for --browser-launch open");
     console.log("  --manual-browser            Alias for --browser-launch manual");
@@ -253,6 +255,9 @@ function _printUsage() {
     console.log("                               (default: 127.0.0.1, loopback only). Use 0.0.0.0 or one interface's");
     console.log("                               address when the browser is on another host. The port is always");
     console.log("                               chosen automatically.");
+    console.log("  --allowed-host <name>       Another host name the server answers to, for the interactive page to be");
+    console.log("                               reached by it (a tunnel's, a container's); .example.com allows that");
+    console.log("                               domain and every name in it (repeatable, comma separated)");
     console.log("  --no-server                 Disable starting the embedded HTTP server by default");
     console.log("  --server                    Force-enable starting the embedded HTTP server");
     console.log("  --bundle                    Serve the browser/worker module graph as a single concatenated");

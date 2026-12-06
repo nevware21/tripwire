@@ -23,6 +23,7 @@
  * and no barrel -- importers name this file directly.
  */
 
+import { objCreate } from "@nevware21/ts-utils";
 import { isRootSuiteName } from "./suiteNames";
 
 /**
@@ -64,7 +65,9 @@ export function createEmptyDiscovery(): IRunDiscovery {
 export function collectSuiteAndTests(rootSuite: any): IRunDiscovery {
     var suites: string[] = [];
     var tests: IDiscoveredTest[] = [];
-    var suiteMap: { [key: string]: boolean } = {};
+    // Keyed by the suites' own titles, so it has no prototype: a suite called "constructor" or
+    // "toString" is not already in it, and one called "__proto__" is a key like any other
+    var suiteMap: { [key: string]: boolean } = objCreate(null);
 
     function visit(suite: any, parentParts: any[]) {
         var parts = parentParts.slice(0);

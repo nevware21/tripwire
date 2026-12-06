@@ -25,8 +25,12 @@ interface IResponse {
     body: string;
 }
 
-function send(server: IServer, method: string, reqPath: string, body?: string): Promise<IResponse> {
+function send(server: IServer, method: string, reqPath: string, body?: string, headers?: { [name: string]: string }): Promise<IResponse> {
     const target = new URL(server.url);
+    const sent: { [name: string]: any } = body !== undefined ? { "content-type": "application/json", "content-length": Buffer.byteLength(body) } : {};
+    Object.keys(headers || {}).forEach((name) => {
+        sent[name] = headers[name];
+    });
 
     return new Promise((resolve, reject) => {
         const req = http.request({
@@ -35,7 +39,7 @@ function send(server: IServer, method: string, reqPath: string, body?: string): 
             method: method,
             path: reqPath,
             agent: false,
-            headers: body !== undefined ? { "content-type": "application/json", "content-length": Buffer.byteLength(body) } : undefined
+            headers: sent
         }, (res) => {
             const chunks: Buffer[] = [];
             res.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -47,6 +51,8 @@ function send(server: IServer, method: string, reqPath: string, body?: string): 
         });
 
         req.on("error", reject);
+        // One not answered fails saying which it was, rather than leaving a test to its own timeout
+        req.setTimeout(5000, () => req.destroy(new Error("no answer to " + method + " " + reqPath + " within 5s")));
         req.end(body);
     });
 }
@@ -114,9 +120,20 @@ describe("execute browserRunner", function () {
         };
     }
 
-    // Runs one session with the console captured, always stopping its server
+    // Runs one session with the console captured, always stopping its server. It is started in the
+    // scratch folder, as a project of its own with a node_modules: the Appearance choices it keeps and
+    // reads are the test's, never the ones a developer saved running this package interactively
     async function withSession(parsed: any, graphBuilders: IGraphBuilders, fn: (session: IBrowserRunnerSession) => Promise<void>): Promise<void> {
-        const session = await _startBrowserRunnerSession(graphBuilders, Object.assign({ bindAddress: "127.0.0.1" }, parsed));
+        const orgCwd = process.cwd();
+        fs.mkdirSync(path.join(scratch, "node_modules"), { recursive: true });
+        let session: IBrowserRunnerSession;
+        process.chdir(scratch);
+        try {
+            session = await _startBrowserRunnerSession(graphBuilders, Object.assign({ bindAddress: "127.0.0.1" }, parsed));
+        } finally {
+            process.chdir(orgCwd);
+        }
+
         try {
             await fn(session);
         } finally {
@@ -154,6 +171,155 @@ describe("execute browserRunner", function () {
                 assert.includes(browser.body, "style-slate");
                 assert.includes(worker.body, "Tripwire Worker Runner");
                 assert.includes(logs.join("\n"), "Server URL: " + session.server.url);
+            });
+        });
+
+        // Starts a session in the scratch project (with a node_modules, so its cache -- and the page's
+        // Appearance choices -- are kept in it, and go with it), the way a run in that project would
+        // A session of the scratch project (see withSession), with a graph of the plain kind
+        function withProjectSession(parsed: any, fn: (session: IBrowserRunnerSession) => Promise<void>): Promise<void> {
+            return withSession(parsed, builders(makeGraph()), fn);
+        }
+
+        function shellTag(html: string): string {
+            return /<div id="appShell"[^>]*>/.exec(html)[0];
+        }
+
+        it("opens the runner page as --browser-theme says, drawn on its app shell", async () => {
+            await withProjectSession({ browserTheme: { scheme: "dim", zoom: 150 } }, async (session) => {
+                const browser = await send(session.server, "GET", "/__tripwire__/browser");
+
+                assert.includes(shellTag(browser.body), "data-default-theme=\"dim\" data-default-zoom=\"150\" data-theme=\"dim\" data-scheme=\"dark\" style=\"--ui-zoom: 1.5\" tabindex=\"-1\">");
+            });
+        });
+
+        it("keeps the page's Appearance choices for the project, and draws the next page in them", async () => {
+            await withProjectSession({ browserTheme: { scheme: "dim", zoom: 150 } }, async (session) => {
+                const saved = await send(session.server, "POST", "/api/ui-settings", JSON.stringify({ scheme: "light", vision: "colorblind" }));
+                assert.equal(saved.status, 200);
+                assert.deepEqual(JSON.parse(saved.body), { chosen: { scheme: "light", vision: "colorblind" } });
+
+                const page = await send(session.server, "GET", "/__tripwire__/worker");
+                assert.includes(shellTag(page.body), "data-default-theme=\"dim\" data-default-zoom=\"150\" data-theme=\"light\" data-scheme=\"light\" data-vision=\"colorblind\" style=\"--ui-zoom: 1.5\" tabindex=\"-1\">",
+                    "the run's own values still beside them, for Reset");
+
+                // Choosing what the run sets forgets the choice
+                await send(session.server, "POST", "/api/ui-settings", JSON.stringify({ scheme: "dim" }));
+                assert.deepEqual(JSON.parse((await send(session.server, "GET", "/api/ui-settings")).body), { chosen: { vision: "colorblind" } });
+
+                const bad = await send(session.server, "POST", "/api/ui-settings", JSON.stringify({ scheme: "neon" }));
+                assert.equal(bad.status, 400);
+                assert.includes(JSON.parse(bad.body).error, "\"neon\" is not a color scheme");
+                assert.equal((await send(session.server, "POST", "/api/ui-settings", "[1]")).status, 400, "not a theme at all");
+            });
+
+            // The next run in the project: the choices made over what it still sets apply, and those made over
+            // a value it has since changed do not
+            await withProjectSession({ browserTheme: { scheme: "dim", zoom: 125 } }, async (session) => {
+                await send(session.server, "POST", "/api/ui-settings", JSON.stringify({ scheme: "light", zoom: 175 }));
+            });
+            await withProjectSession({ browserTheme: { scheme: "dark", zoom: 125 } }, async (session) => {
+                const tag = shellTag((await send(session.server, "GET", "/__tripwire__/browser")).body);
+                assert.includes(tag, "data-theme=\"dark\"", "Light was chosen over Low light, and this run sets Dark: the run's wins again");
+                assert.includes(tag, "data-vision=\"colorblind\"", "the run left color vision alone");
+                assert.includes(tag, "style=\"--ui-zoom: 1.75\"", "the zoom was chosen over this run's 125%");
+            });
+
+            assert.isTrue(fs.existsSync(path.join(scratch, "node_modules", ".cache", "tripwire", "ui-settings.json")), "kept in the project's cache");
+        });
+
+        it("takes Appearance choices only from the page itself, and no more than a theme's worth", async () => {
+            await withProjectSession({}, async (session) => {
+                const host = new URL(session.server.url).host;
+                const post = (headers: { [name: string]: string }, body?: string) => send(session.server, "POST", "/api/ui-settings", body !== undefined ? body : JSON.stringify({ scheme: "dark" }), headers);
+
+                assert.equal((await post({ origin: "http://" + host })).status, 200, "from the page's own origin");
+                assert.equal((await post({ origin: "null" })).status, 200, "from a sandboxed frame or a file, which must still send JSON");
+                const port = new URL(session.server.url).port;
+                assert.equal((await post({ host: "localhost:" + port, origin: "http://localhost:" + port })).status, 200, "by a loopback name");
+                assert.equal((await post({ host: "localhost.:" + port })).status, 200, "a fully qualified name, with its trailing dot");
+
+                assert.equal((await post({ origin: "https://example.com" })).status, 403, "from a page on another site");
+                assert.equal((await post({ origin: "not a url" })).status, 403);
+                const rebound = await post({ host: "rebound.example.com:" + port, origin: "http://rebound.example.com:" + port });
+                assert.equal(rebound.status, 403, "from a page whose own name was pointed at this machine, whose Origin and Host agree");
+                assert.includes(JSON.parse(rebound.body).error, "this server answers only to this machine's own names");
+                assert.includes(JSON.parse(rebound.body).error, "--allowed-host", "and says how to allow a name of the user's own");
+                assert.equal((await post({ "content-type": "text/plain" })).status, 415, "a text or form body, which another site can send without asking first");
+
+                assert.equal((await post({}, JSON.stringify({ scheme: "light", pad: "x".repeat(10000) }))).status, 413, "far more than a theme");
+
+                const notWord = await post({}, "{\"scheme\":{\"toString\":1}}");
+                assert.equal(notWord.status, 400, "a part that is not a word is refused, not a failure of the server");
+                assert.includes(JSON.parse(notWord.body).error, "not a word");
+
+                const put = await send(session.server, "PUT", "/api/ui-settings", "{}");
+                assert.equal(put.status, 405);
+                assert.equal(put.headers.allow, "GET, POST");
+
+                assert.deepEqual(JSON.parse((await send(session.server, "GET", "/api/ui-settings")).body), { chosen: { scheme: "dark" } }, "only the page's own choice was kept");
+                await post({}, JSON.stringify({ scheme: "system" }));
+            });
+        });
+
+        it("keeps the choices of a page reached by a name the run allows, and only those names", async () => {
+            await withProjectSession({ allowedHosts: [ ".app.github.dev", "tests" ] }, async (session) => {
+                const port = new URL(session.server.url).port;
+                const post = (host: string) => send(session.server, "POST", "/api/ui-settings", JSON.stringify({ zoom: 125 }), { host: host + ":" + port, origin: "http://" + host + ":" + port });
+
+                assert.equal((await post("tests")).status, 200, "a container's service name");
+                assert.equal((await post("box-4000.app.github.dev")).status, 200, "a name in an allowed domain, a port forwarder's");
+                assert.equal((await post("app.github.dev")).status, 200, "and the domain itself");
+                assert.equal((await post("app.github.dev.attacker.example")).status, 403, "never a name that only starts with one");
+                assert.equal((await post("tests.attacker.example")).status, 403);
+                await send(session.server, "POST", "/api/ui-settings", JSON.stringify({ zoom: 100 }));
+            });
+        });
+
+        it("keeps the latest of each part a page sent, whatever order its sends arrive in", async () => {
+            await withProjectSession({}, async (session) => {
+                const post = (body: any) => send(session.server, "POST", "/api/ui-settings", JSON.stringify(body));
+                const kept = async () => JSON.parse((await send(session.server, "GET", "/api/ui-settings")).body).chosen;
+
+                await post({ page: "p1", seq: 3, choices: { zoom: 150 } });
+                await post({ page: "p1", seq: 2, choices: { zoom: 125, vision: "colorblind" } });
+                assert.deepEqual(await kept(), { zoom: 150, vision: "colorblind" }, "the earlier send's zoom changes nothing; its vision, no later send set, is kept");
+
+                await post({ page: "p2", seq: 1, choices: { zoom: 110 } });
+                assert.deepEqual(await kept(), { zoom: 110, vision: "colorblind" }, "another page's sends are numbered on their own");
+
+                await post({ page: "p1", seq: "x", choices: { zoom: 90 } });
+                assert.deepEqual((await kept()).zoom, 90, "a send with no number to go by is kept as it arrives");
+
+                await post({ scheme: "system", vision: "standard", zoom: 100 });
+            });
+        });
+
+        it("finds no page or API named after an Object.prototype property, rather than hanging on Object's own", async () => {
+            await withProjectSession({}, async (session) => {
+                for (const name of [ "/constructor", "/toString", "/hasOwnProperty", "/api/constructor", "/api/toString", "/api/__proto__" ]) {
+                    assert.equal((await send(session.server, "GET", name)).status, 404, name);
+                }
+            });
+        });
+
+        it("draws its directory listings in the same theme", async () => {
+            await withProjectSession({ browserTheme: { scheme: "dim" } }, async (session) => {
+                const listing = await send(session.server, "GET", "/");
+                assert.includes(listing.body, "data-theme=\"dim\"");
+            });
+        });
+
+        it("serves its help page in the page's style and Appearance choices, linked from the server root", async () => {
+            await withProjectSession({ browserStyle: "slate", browserTheme: { scheme: "dim" } }, async (session) => {
+                await send(session.server, "POST", "/api/ui-settings", JSON.stringify({ vision: "colorblind" }));
+
+                const help = await send(session.server, "GET", "/__tripwire__/help");
+                assert.equal(help.status, 200);
+                assert.equal(help.headers["content-type"], "text/html; charset=utf-8");
+                assert.includes(help.body, "<div class=\"app-shell style-slate\" data-theme=\"dim\" data-scheme=\"dark\" data-vision=\"colorblind\" tabindex=\"-1\" autofocus>");
+                assert.includes(help.body, "<h1 id=\"tripwire-server-help\">Tripwire server help</h1>");
+                assert.includes((await send(session.server, "GET", "/")).body, "<a href=\"/__tripwire__/help\">Help</a>");
             });
         });
 
@@ -235,7 +401,7 @@ describe("execute browserRunner", function () {
 
                 assert.equal(redirect.status, 302);
                 assert.equal(redirect.headers.location, "/");
-                assert.equal(post.status, 405);
+                assert.equal(post.status, 404, "a page to read, not to post to -- as the server answers every page");
             });
         });
 
@@ -335,6 +501,7 @@ describe("execute browserRunner", function () {
 
             await withSession({ uxProvider: provider }, builders(makeGraph()), async (session) => {
                 assert.equal((await send(session.server, "GET", "/__tripwire__/browser")).body, "<custom browser classic>");
+                assert.equal((await send(session.server, "GET", "/__tripwire__/help")).status, 404, "a provider without a help page has none");
 
                 const frame = (await send(session.server, "GET", "/__tripwire__/test-frame")).body;
                 assert.includes(frame, "data-runner-target=\"browser\"");

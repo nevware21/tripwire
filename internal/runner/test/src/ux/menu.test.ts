@@ -54,10 +54,16 @@ describe("ux menu", () => {
                 return item;
             });
             items[1].setAttribute("aria-disabled", "true");
+            // In the page, as the button and menu are: what is outside the document takes no focus
+            doc.body.appendChild(button);
+            doc.body.appendChild(menu);
             createMenu(button, menu);
         });
 
-        afterEach(() => {
+        afterEach(async () => {
+            // A move of focus leaves the menu's check for focus having left it waiting on a timer: it
+            // runs first, while there is still a document for it to look at
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
             restoreDocument();
         });
 
@@ -145,6 +151,29 @@ describe("ux menu", () => {
             assert.equal(doc.activeElement, button);
         });
 
+        it("chooses a link item with Space, as a button item is, and leaves Space on a button to the button", () => {
+            const link = stubElement("", "a");
+            link.setAttribute("role", "menuitem");
+            link.setAttribute("href", "/");
+            menu.appendChild(link);
+            let clicks = 0;
+            link.addEventListener("click", () => clicks++);
+
+            button.click();
+            key(menu, "End");
+            assert.equal(doc.activeElement, link, "a link item is an item like the others");
+
+            const space = key(menu, " ");
+            assert.isTrue(space.defaultPrevented, "Space does not scroll the menu");
+            assert.equal(clicks, 1, "it chooses the link");
+            assert.isFalse(isOpen(), "and closes the menu, as choosing any item does");
+
+            button.click();
+            assert.equal(doc.activeElement, items[0]);
+            assert.isFalse(key(menu, " ").defaultPrevented, "a button answers Space itself");
+            assert.isTrue(isOpen());
+        });
+
         it("stays open for a click inside it that is not on an item", () => {
             const gap = stubElement("", "div");
             menu.appendChild(gap);
@@ -158,7 +187,9 @@ describe("ux menu", () => {
         it("closes for a click anywhere else on the page", () => {
             button.click();
 
-            stubElement("", "div").click();
+            const elsewhere = stubElement("", "div");
+            doc.body.appendChild(elsewhere);
+            elsewhere.click();
 
             assert.isFalse(isOpen());
         });
@@ -174,6 +205,51 @@ describe("ux menu", () => {
             menu.dispatchEvent(stubEvent("focusout"));
             await new Promise((resolve) => setTimeout(resolve, 5));
             assert.isFalse(isOpen());
+        });
+
+        it("counts radio items in a group as items, moving through them and closing when one is chosen", () => {
+            const group = stubElement("", "div");
+            group.setAttribute("role", "group");
+            const radio = stubElement("", "button");
+            radio.setAttribute("role", "menuitemradio");
+            group.appendChild(radio);
+            menu.insertBefore(group, items[2]);
+
+            button.click();
+            key(menu, "End");
+            key(menu, "ArrowUp");
+            assert.equal(doc.activeElement, radio, "between Finish and Reload");
+            assert.equal(radio.getAttribute("tabindex"), "0", "it holds the roving tabindex");
+
+            radio.click();
+            assert.isFalse(isOpen());
+            assert.equal(doc.activeElement, button);
+        });
+
+        it("passes over hidden items, alone or in a hidden group, and counts checkbox items", () => {
+            const group = stubElement("", "div");
+            const inGroup = stubElement("", "button");
+            inGroup.setAttribute("role", "menuitemcheckbox");
+            group.appendChild(inGroup);
+            const alone = stubElement("", "button");
+            alone.setAttribute("role", "menuitemcheckbox");
+            menu.insertBefore(group, items[0]);
+            menu.insertBefore(alone, items[0]);
+
+            group.setAttribute("hidden", "");
+            alone.setAttribute("hidden", "");
+            button.click();
+            assert.equal(doc.activeElement, items[0], "opens on the first item showing");
+            key(menu, "ArrowUp");
+            assert.equal(doc.activeElement, items[2], "and wraps past the hidden ones");
+            key(button, "Escape");
+
+            group.removeAttribute("hidden");
+            alone.removeAttribute("hidden");
+            button.click();
+            assert.equal(doc.activeElement, inGroup, "shown again, they lead the menu");
+            key(menu, "ArrowDown");
+            assert.equal(doc.activeElement, alone);
         });
     });
 

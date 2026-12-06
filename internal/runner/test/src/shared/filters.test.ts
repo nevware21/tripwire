@@ -152,9 +152,41 @@ describe("shared suiteNames", () => {
 
     it("should build stable suite and test keys", () => {
         assert.equal(makeSuiteKey(["outer", "inner"]), "outer > inner");
-        assert.equal(makeSuiteKey([]), "(default suite)");
+        assert.equal(makeSuiteKey([]), ">", "the root pseudo-suite's, which no suite's parts can make");
         assert.equal(makeTestKey(["outer"], "a test"), "outer :: a test");
-        assert.equal(makeTestKey([], undefined), "(default suite) :: (unnamed test)");
+        assert.equal(makeTestKey([], undefined), "> :: (unnamed test)");
+    });
+
+    it("should keep the separators a key is joined with out of its parts, so no two suites share one", () => {
+        assert.notEqual(makeSuiteKey([ "a > b" ]), makeSuiteKey([ "a", "b" ]), "a title holding the separator is not two suites");
+        assert.equal(makeSuiteKey([ "a > b" ]), "a \\> b");
+        assert.notEqual(makeSuiteKey([ "(default suite)" ]), makeSuiteKey([]), "nor a suite named as the root is shown");
+        assert.notEqual(makeSuiteKey([ ">" ]), makeSuiteKey([]));
+        assert.notEqual(makeTestKey([ "s :: t" ], "u"), makeTestKey([ "s" ], "t :: u"), "nor a title holding a test's separator");
+        assert.notEqual(makeSuiteKey([ "a\\", "b" ]), makeSuiteKey([ "a\\ > b" ]), "nor one ending in the escape itself");
+        assert.equal(makeSuiteKey([ "a:b" ]), "a\\:b");
+    });
+
+    it("should keep a suite titled after a prototype property out of the keys, which index plain maps", () => {
+        assert.equal(makeSuiteKey([ "__proto__" ]), "[__proto__]");
+        assert.equal(makeSuiteKey([ "constructor", "prototype" ]), "[constructor] > [prototype]");
+        assert.equal(makeTestKey([ "__proto__" ], "a test"), "[__proto__] :: a test");
+        assert.equal(makeSuiteKey([ "toString", 42 ]), "toString > 42", "every part is a string, and other names are left alone");
+
+        // A key written into a plain map, as the page's maps of suites were: an own entry, never the
+        // map's prototype -- which a bare "__proto__" key would have replaced
+        const map: any = {};
+        map[makeSuiteKey([ "__proto__" ])] = { done: 1 };
+        assert.equal(Object.getPrototypeOf(map), Object.prototype, "the map's prototype is untouched");
+        assert.isTrue(Object.prototype.hasOwnProperty.call(map, "[__proto__]"), "the suite is an entry of its own");
+        assert.isUndefined(({} as any).done, "and nothing reached Object.prototype");
+    });
+
+    it("should keep a suite titled in brackets apart from one named after a prototype property", () => {
+        assert.equal(makeSuiteKey([ "[__proto__]" ]), "[[__proto__]]");
+        assert.notEqual(makeSuiteKey([ "__proto__" ]), makeSuiteKey([ "[__proto__]" ]));
+        assert.notEqual(makeSuiteKey([ "[a]" ]), makeSuiteKey([ "a" ]), "any title in brackets gets another pair");
+        assert.equal(makeSuiteKey([ "[a", "b]" ]), "[a > b]", "a part only opening or closing a bracket is left as it is");
     });
 
     it("should name a suite by its innermost part", () => {
@@ -164,7 +196,7 @@ describe("shared suiteNames", () => {
 
     it("should expand a suite path into its chain of ancestor keys", () => {
         assert.deepEqual(getSuiteKeyChain(["a", "b", "c"]), ["a", "a > b", "a > b > c"]);
-        assert.deepEqual(getSuiteKeyChain([]), ["(default suite)"]);
+        assert.deepEqual(getSuiteKeyChain([]), [ ">" ], "the root pseudo-suite's key alone");
     });
 
     it("should label an assertion by message, then op path, then a placeholder", () => {

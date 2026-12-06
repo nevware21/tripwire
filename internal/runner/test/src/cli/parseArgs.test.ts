@@ -54,7 +54,7 @@ describe("CLI argument parsing", () => {
                 "-f": "fgrep", "--ignore": "ignore", "--coverage-instrumenter": "coverage-instrumenter",
                 "--erased-coverage-mode": "erased-coverage-mode", "--coverage-reporter": "coverage-reporter",
                 "--coverage-src": "coverage-src", "--reporter": "reporter", "--server-root": "server-root", "--target": "target",
-                "--env": "env", "--browser-launch": "browser-launch", "--browser-style": "browser-style", "--ux-provider": "ux-provider",
+                "--env": "env", "--browser-launch": "browser-launch", "--browser-style": "browser-style", "--browser-theme": "browser-theme", "--ux-provider": "ux-provider",
                 "--project": "project", "-p": "project", "--tsProject": "project", "--ts-project": "project",
                 "--type-check-scope": "type-check-scope", "--spec": "spec", "--file": "file", "--require": "require", "-r": "require"
             };
@@ -435,6 +435,45 @@ describe("CLI argument parsing", () => {
             assert.includes(parse(["spec.ts", "--browser-launch", "open:neon"]).error, "Invalid style in --browser-launch: neon");
             assert.includes(parse(["spec.ts", "--browser-style", "neon"]).error, "Invalid value for --browser-style");
         });
+
+        it("should check the config file's style as it does the flag's, which the page's class is made from", () => {
+            assert.equal(parse(["spec.ts"], { browserStyle: "Slate" } as any).browserStyle, "slate");
+            assert.includes(parse(["spec.ts"], { browserStyle: "constructor" } as any).error, "Invalid browserStyle value in the config file: constructor (expected classic or slate)");
+            assert.includes(parse(["spec.ts"], { browserStyle: "x\" onload=\"y" } as any).error, "Invalid browserStyle value in the config file");
+        });
+    });
+
+    describe("--browser-theme and browserTheme", () => {
+        it("should leave the page's own defaults when neither is given", () => {
+            assert.isUndefined(parse(["spec.ts"]).browserTheme);
+        });
+
+        it("should read each part from a comma separated list, ignoring case and spaces", () => {
+            assert.deepEqual(parse(["spec.ts", "--browser-theme", "Dim, COLORBLIND ,125%"]).browserTheme, { scheme: "dim", vision: "colorblind", zoom: 125 });
+            assert.deepEqual(parse(["spec.ts", "--browser-theme=150%"]).browserTheme, { zoom: 150 });
+        });
+
+        it("should take the config file's, as a list or an array", () => {
+            assert.deepEqual(parse(["spec.ts"], { browserTheme: "dark,80%" }).browserTheme, { scheme: "dark", zoom: 80 });
+            assert.deepEqual(parse(["spec.ts"], { browserTheme: [ "light", "colorblind" ] }).browserTheme, { scheme: "light", vision: "colorblind" });
+            assert.deepEqual(parse(["spec.ts"], { browserTheme: { scheme: "dim", zoom: 125 } }).browserTheme, { scheme: "dim", zoom: 125 }, "or, from a JavaScript config, an IBrowserUiTheme");
+            assert.deepEqual(parse(["spec.ts", "--browser-theme", "dark"], { browserTheme: { vision: "colorblind" } }).browserTheme, { scheme: "dark", vision: "colorblind" });
+        });
+
+        it("should replace only the parts of the config file's that the flag names", () => {
+            const parsed = parse(["spec.ts", "--browser-theme", "light"], { browserTheme: "dark,colorblind,125%" });
+
+            assert.deepEqual(parsed.browserTheme, { scheme: "light", vision: "colorblind", zoom: 125 });
+        });
+
+        it("should reject an unknown word, a zoom out of range, or two words for the same part, from either", () => {
+            assert.includes(parse(["spec.ts", "--browser-theme", "dark,neon"]).error, "Invalid value for --browser-theme: unknown word \"neon\"");
+            assert.includes(parse(["spec.ts", "--browser-theme", "dark,400%"]).error, "Invalid value for --browser-theme: zoom \"400%\" is outside 50% to 300%");
+            assert.includes(parse(["spec.ts", "--browser-theme", "dark,light"]).error, "\"dark\" and \"light\" are both a color scheme");
+            assert.includes(parse(["spec.ts"], { browserTheme: "huge" }).error, "Invalid browserTheme value in the config file: unknown word \"huge\"");
+            assert.includes(parse(["spec.ts"], { browserTheme: [ "dim", "25%" ] }).error, "Invalid browserTheme value in the config file: zoom \"25%\" is outside 50% to 300%");
+            assert.includes(parse(["spec.ts", "--browser-theme"]).error, "Missing value for --browser-theme");
+        });
     });
 
     describe("--project", () => {
@@ -523,6 +562,24 @@ describe("CLI argument parsing", () => {
         it("should take bindAddress from a config file and let the CLI override it", () => {
             assert.equal(parse(["spec.ts"], { bindAddress: "0.0.0.0" } as ITripwireConfig).bindAddress, "0.0.0.0");
             assert.equal(parse(["spec.ts", "--bind-address=127.0.0.1"], { bindAddress: "0.0.0.0" } as ITripwireConfig).bindAddress, "127.0.0.1");
+        });
+
+        it("should take the hosts the interactive page may also be reached by from the config files and --allowed-host", () => {
+            assert.isUndefined(parse(["spec.ts"]).allowedHosts, "none unless asked for");
+            assert.deepEqual(parse(["spec.ts", "--allowed-host", "Tests", "--allowed-host=.App.GitHub.Dev.,box.example.com"]).allowedHosts,
+                [ "tests", ".app.github.dev", "box.example.com" ], "repeatable, comma separated, and read as host names are");
+            assert.deepEqual(parse(["spec.ts", "--allowed-host", "tests"], { allowedHosts: [ "ci-runner" ] } as ITripwireConfig).allowedHosts,
+                [ "ci-runner", "tests" ], "added to the config files'");
+            assert.deepEqual(parse(["spec.ts"], { allowedHosts: [ "ci-runner", undefined, null, "", " " ] } as any).allowedHosts, [ "ci-runner" ],
+                "an unset or blank entry -- a JavaScript config's unset or empty environment variable -- is skipped, as a blank --allowed-host name is");
+            assert.deepEqual(parse(["spec.ts", "--allowed-host", "tests,, ", "--allowed-host", " "]).allowedHosts, [ "tests" ]);
+        });
+
+        it("should refuse an allowed host that is not a host name", () => {
+            assert.includes(parse(["spec.ts", "--allowed-host", "http://tests"]).error, "Invalid value for --allowed-host: \"http://tests\" is not a host name");
+            assert.includes(parse(["spec.ts", "--allowed-host", "*.example.com"]).error, "Invalid value for --allowed-host");
+            assert.includes(parse(["spec.ts", "--allowed-host", "box:8080"]).error, "Invalid value for --allowed-host", "a port is no part of one");
+            assert.includes(parse(["spec.ts"], { allowedHosts: [ 42 ] } as any).error, "Invalid allowedHosts entry in the config file: an allowed host is a host name, not number");
         });
 
         it("should carry the coverage instrumenter, the UX provider and the source map choice through", () => {
