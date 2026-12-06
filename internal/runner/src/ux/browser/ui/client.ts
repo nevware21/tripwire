@@ -9,7 +9,7 @@
 import * as state from "./state";
 import * as dom from "./dom";
 import { queueLog, clearLogs, installConsoleBridge, flushLogsNow } from "./logging";
-import { clearResults, beginRenderBatch, endRenderBatch } from "./ui-rendering";
+import { clearResults, beginRenderBatch, endRenderBatch, updateRunSummary } from "./ui-rendering";
 import { setStatus, setButtonsState } from "./ui-control";
 import { applyFailedOnlyFilter, updateFailedOnlyForTest } from "./filtering";
 import { getSelectionFromUi, populateAndRestoreSelection, getScopeCandidates, setUiSelection } from "./selection";
@@ -17,7 +17,9 @@ import { createAutocomplete } from "./autocomplete";
 import { createMenu } from "./menu";
 import { buildTargetUrl } from "./target";
 import { readSelectionIdsFromHash, resolveSelectionFromHashIds, writeSelectionToHash, HashSelectionIds } from "./urlState";
-import { resolveUrl, safeToString } from "./utils";
+import { fireEvent, formatCount, resolveUrl, safeToString } from "./utils";
+import { fitToolbar, initToolbarOverflow } from "./overflow";
+import { createAppearancePanel } from "./appearance";
 import { _handleSuiteStart, _handleSuiteDone, _handleTestStart, _handleTestDone } from "./test-execution";
 import { _handleAssertionEvent } from "./assertions";
 import { frameInitialize } from "./frame-mode";
@@ -29,6 +31,13 @@ import { frameInitialize } from "./frame-mode";
 var _testFrame: HTMLIFrameElement | null = null;
 var _runResolve: ((result: any) => void) | null = null;
 var _runReject: ((err: any) => void) | null = null;
+// Bumped by each reload, so a run it cut short -- still awaiting its frame's or worker's answer --
+// finishes quietly rather than reporting into the run that replaced it (see _runSelection)
+var _runGeneration = 0;
+// Ends the worker run in progress at once, answering its pending promise (see _runWorkerDirect)
+var _cancelWorkerRun: (() => void) | null = null;
+// Ends the worker discovery in progress at once, as a reload replaces it (see _discoverWorkerTests)
+var _cancelDiscovery: (() => void) | null = null;
 
 // Auto-reload polling state -- purely a client-side implementation detail (not shared UI
 // state, unlike state.ts's autoReloadEnabled preference), so kept local to this module.
@@ -154,6 +163,19 @@ async function _runWorkerDirect(payloadObj: any, selection: any): Promise<any> {
         var worker = new Worker(resolveUrl("/api/worker-script"));
         state.setActiveWorker(worker as any);
 
+        // Every way the run ends -- its result, an error, or a reload cutting it short -- ends the
+        // Worker too, so nothing it has yet to send can reach the page afterwards
+        function _finish(result: any) {
+            _cancelWorkerRun = null;
+            state.setActiveWorker(null);
+            worker.terminate();
+            resolve(result);
+        }
+
+        _cancelWorkerRun = function() {
+            _finish({ error: "Reloaded" });
+        };
+
         worker.onmessage = function(evt: MessageEvent) {
             var data = evt && evt.data ? evt.data : {};
             if (data && data.kind) {
@@ -169,13 +191,11 @@ async function _runWorkerDirect(payloadObj: any, selection: any): Promise<any> {
                 return;
             }
 
-            state.setActiveWorker(null);
-            resolve(data || {});
+            _finish(data || {});
         };
 
         worker.onerror = function(evt: ErrorEvent) {
-            state.setActiveWorker(null);
-            resolve({ error: evt && evt.message ? String(evt.message) : "Worker execution failed." });
+            _finish({ error: evt && evt.message ? String(evt.message) : "Worker execution failed." });
         };
 
         worker.postMessage({ payload: payloadObj, selection: selection || {}, autoFinish: dom.AUTO_FINISH });
@@ -208,6 +228,10 @@ function _discoverWorkerTests(payloadObj: any): Promise<any> {
             }
 
             settled = true;
+            if (_cancelDiscovery === cancel) {
+                _cancelDiscovery = null;
+            }
+
             try {
                 worker.terminate();
             } catch (e) {
@@ -215,6 +239,11 @@ function _discoverWorkerTests(payloadObj: any): Promise<any> {
             }
 
             resolve(discovery || { suites: [], tests: [] });
+        }
+
+        // A reload ends this discovery and its Worker; the init that awaits it then stops
+        function cancel() {
+            finish(null);
         }
 
         try {
@@ -225,8 +254,13 @@ function _discoverWorkerTests(payloadObj: any): Promise<any> {
             return;
         }
 
+        _cancelDiscovery = cancel;
+
         worker.onmessage = function(evt: MessageEvent) {
             var data = (evt && evt.data) || {};
+            if (settled) {
+                return;
+            }
 
             // A suite that logs while it is being *declared* (not run) reaches the page's log
             // panel rather than vanishing into a worker nobody is listening to.
@@ -264,25 +298,78 @@ function _discoverWorkerTests(payloadObj: any): Promise<any> {
  * expensive part of a headless worker run for no benefit.
  */
 async function _initWorkerHost() {
+    // A reload while this awaits the payload or the discovery replaces it: from then on it does nothing
+    var generation = _runGeneration;
     setStatus("Loading worker payload...");
 
-    var response = await fetch(resolveUrl("/api/payload-worker"));
-    var payload = await response.json();
-
-    state.setPayload(payload);
-
+    var payload: any;
     var discovery: any = { suites: [], tests: [] };
-    if (!dom.AUTO_FINISH) {
-        setStatus("Discovering tests...");
-        discovery = await _discoverWorkerTests(payload);
+    try {
+        var response = await fetch(resolveUrl("/api/payload-worker"));
+        if (!response.ok) {
+            throw new Error("The server could not build the worker payload (HTTP " + response.status + ")");
+        }
+
+        payload = await response.json();
+        if (generation !== _runGeneration) {
+            return;
+        }
+
+        state.setPayload(payload);
+        if (!dom.AUTO_FINISH) {
+            setStatus("Discovering tests...");
+            discovery = await _discoverWorkerTests(payload);
+        }
+    } catch (e: any) {
+        if (generation === _runGeneration) {
+            _loadFailed(e && e.stack ? e.stack : String(e));
+        }
+
+        return;
+    }
+
+    if (generation !== _runGeneration) {
+        return;
     }
 
     state.setDiscovery(discovery);
+    _updateAppMeta();
     populateAndRestoreSelection(state.discovery, _resolvePendingSelection(state.discovery));
     setButtonsState();
     setStatus("Ready. Starting run...");
 
     _runSelection(getSelectionFromUi(state.discovery), false);
+}
+
+/**
+ * The line under the title: which target this is, the server it was loaded from and how many tests
+ * the run found -- in place of a description of the page itself.
+ */
+function _updateAppMeta() {
+    if (!dom.appMetaEl) {
+        return;
+    }
+
+    var parts = [ dom.TARGET === "worker" ? "Worker target" : "Browser target" ];
+    var loc = globalThis.location;
+    if (loc && loc.host) {
+        parts.push(loc.host);
+    }
+
+    var tests = state.discovery && state.discovery.tests ? state.discovery.tests.length : 0;
+    if (tests) {
+        parts.push(formatCount(tests, "test", "tests"));
+    }
+
+    dom.appMetaEl.textContent = parts.join(" · ");
+}
+
+/** Keeps the run summary's failed count, which also toggles the filter, showing whether it is on. */
+function _syncFailedOnlyChip() {
+    var chip = dom.runSummaryEl ? dom.runSummaryEl.querySelector(".summary-failed") : null;
+    if (chip) {
+        chip.setAttribute("aria-pressed", dom.failedOnlyToggle && dom.failedOnlyToggle.checked ? "true" : "false");
+    }
 }
 
 function _onFrameMessage(evt: MessageEvent) {
@@ -291,9 +378,16 @@ function _onFrameMessage(evt: MessageEvent) {
         return;
     }
 
+    // Only the current frame is heard: what a frame a reload replaced had already sent is dropped, as is
+    // anything from no window at all
+    if (!_testFrame || !evt.source || evt.source !== _testFrame.contentWindow) {
+        return;
+    }
+
     if (data.kind === "ready") {
         state.setPayload({ ready: true });
         state.setDiscovery(data.discovery || { suites: [], tests: [] });
+        _updateAppMeta();
         populateAndRestoreSelection(state.discovery, _resolvePendingSelection(state.discovery));
         setButtonsState();
         setStatus("Ready. Starting run...");
@@ -344,9 +438,55 @@ function _onFrameMessage(evt: MessageEvent) {
             _runResolve = null;
             _runReject = null;
             reject(new Error(data.error || "Unknown frame error"));
+        } else if (!state.running) {
+            // Before "ready": the frame could not load the tests (a module that throws, a payload the
+            // server could not build), and it sends nothing more
+            _loadFailed(data.error || "Unknown frame error");
         }
         return;
     }
+}
+
+/**
+ * The tests could not be loaded: says so in the log and the status line -- and, for a headless run,
+ * to the CLI, which is otherwise left waiting for a result that never comes.
+ */
+function _loadFailed(message: string) {
+    queueLog("error", message);
+    setStatus("Failed to load the tests. See logs below.");
+    setButtonsState();
+    if (dom.AUTO_FINISH) {
+        _sendErrorToCli(message);
+    }
+}
+
+/** Reports a run that could not finish to the CLI, as a headless run's result. */
+async function _sendErrorToCli(message: string) {
+    // Flush every queued log line before reporting the result: the CLI tears down the server/browser
+    // within milliseconds of receiving it (see flushLogsNow's doc comment in logging.ts), which would
+    // otherwise race the normal 50ms-debounced flush and silently drop this run's log output.
+    await flushLogsNow();
+    await fetch(resolveUrl("/api/result"), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ error: message })
+    }).catch(function() {});
+    state.setCompleted(true);
+}
+
+/** "9 passed, 1 failed, 2 skipped": the totals the run summary shows, for the status line to say. */
+function _totals(summary: any): string {
+    var skipped = (summary.skipped || 0) + (summary.pending || 0);
+    var parts = [ (summary.passed || 0) + " passed" ];
+    if (summary.failed) {
+        parts.push(summary.failed + " failed");
+    }
+
+    if (skipped) {
+        parts.push(skipped + " skipped");
+    }
+
+    return parts.join(", ");
 }
 
 // -----------------------------------------------------------------
@@ -360,7 +500,8 @@ function _onFrameMessage(evt: MessageEvent) {
 // listed.
 // -----------------------------------------------------------------
 function _runOnlySelection(selection: any) {
-    if (state.running) {
+    // Nor once Finish has stopped the server: the results stay as they were sent
+    if (state.running || state.completed) {
         return;
     }
 
@@ -378,9 +519,13 @@ function _runOnlySelection(selection: any) {
 // Run orchestration
 // -----------------------------------------------------------------
 async function _runSelection(selection: any, preserveResults: any) {
-    if (state.running) {
+    // Nothing runs once Finish has stopped the server: there is nothing left to run it
+    if (state.running || state.completed) {
         return;
     }
+
+    // A reload while this run awaits its answer replaces it: from then on it says nothing more
+    var generation = _runGeneration;
 
     state.setRunning(true);
     state.setStopRequested(false);
@@ -390,6 +535,9 @@ async function _runSelection(selection: any, preserveResults: any) {
 
     if (!preserveResults) {
         clearResults(dom.assertCountEl);
+        // A re-run button in the results went with them: the focus it held goes to the shell, so that
+        // the keyboard still scrolls the results, and a screen reader is not dropped at the page's top
+        _keepFocusInShell();
     }
 
     try {
@@ -403,42 +551,45 @@ async function _runSelection(selection: any, preserveResults: any) {
                 _postToFrame({ kind: "run", selection: selection || {} });
             });
 
+        if (generation !== _runGeneration) {
+            return;
+        }
+
         if (result && result.error) {
             throw new Error(result.error);
         }
 
         state.setLastResult(result || {});
-        if (state.stopRequested) {
-            setStatus("Run stopped. You can run again or finish.");
-        } else {
-            setStatus("Run complete. You can run again or click Finish to return to CLI.");
+        if (result && result.summary) {
+            updateRunSummary(result.summary);
         }
+
+        // The totals, said as well as shown: the summary's chips are not announced as they change
+        var totals = result && result.summary ? ": " + _totals(result.summary) : "";
+        setStatus((state.stopRequested ? "Run stopped" : "Run complete") + totals +
+            ". Run again, or choose Finish & Stop Server from the More actions menu to send the result to the CLI.");
 
         if (dom.AUTO_FINISH && !state.stopRequested) {
             await _finishRun();
         }
     } catch (e: any) {
+        if (generation !== _runGeneration) {
+            return;
+        }
+
         var message = e && e.stack ? e.stack : String(e);
         queueLog("error", message);
 
         if (dom.AUTO_FINISH) {
-            // Flush every queued log line before reporting the result: the CLI tears down
-            // the server/browser within milliseconds of receiving it (see flushLogsNow's
-            // doc comment in logging.ts), which would otherwise race the normal 50ms-
-            // debounced flush and silently drop this run's log output.
-            await flushLogsNow();
-            await fetch(resolveUrl("/api/result"), {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify({ error: message })
-            }).catch(function() {});
-            state.setCompleted(true);
+            await _sendErrorToCli(message);
         }
 
         setStatus("Run failed. See logs below.");
     } finally {
-        state.setRunning(false);
-        setButtonsState();
+        if (generation === _runGeneration) {
+            state.setRunning(false);
+            setButtonsState();
+        }
     }
 }
 
@@ -454,12 +605,34 @@ async function _finishRun() {
     try {
         // See the matching flushLogsNow() call in the error path above -- same teardown race.
         await flushLogsNow();
-        await fetch(resolveUrl("/api/result"), {
+        var response = await fetch(resolveUrl("/api/result"), {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify(state.lastResult || {})
         });
-        setStatus("Completed. You can close this tab.");
+        if (response.ok) {
+            setStatus("Completed. You can close this tab.");
+        } else {
+            var answer = await response.json().catch(function() {
+                return null;
+            });
+            var why = answer && answer.error ? answer.error : "HTTP " + response.status;
+            if (response.status !== 413) {
+                // Refused, so the CLI is still waiting: say why, rather than that the run is done
+                state.setCompleted(false);
+                setStatus("The CLI did not take the result: " + why);
+                setButtonsState();
+                return;
+            }
+
+            // Far too long to keep (413): the run ended with that error, which the CLI reports
+            setStatus("The run ended without its result: " + why + ". You can close this tab.");
+        }
+
+        if (_autoReloadPollTimer) {
+            clearInterval(_autoReloadPollTimer);
+            _autoReloadPollTimer = null;
+        }
     } catch (e) {
         state.setCompleted(false);
         setStatus("Failed to send result to CLI. Check connection and retry.");
@@ -472,7 +645,7 @@ async function _finishRun() {
 // have been rebuilt since this page loaded (see targetSessionCache.ts's per-target build
 // "generation" counter and the /__tripwire__/check-fresh endpoint) and, if so, reloads and
 // re-runs automatically via the same path the manual "Reload Tests" button uses. Gated behind
-// the autoReloadToggle checkbox (state.autoReloadEnabled, default on) and skipped entirely for
+// the menu's Auto-reload setting (state.autoReloadEnabled, default on) and skipped entirely for
 // AUTO_FINISH (headless/puppeteer) runs, which have no user to reload for and exit shortly
 // after their one run completes anyway.
 // -----------------------------------------------------------------
@@ -490,7 +663,7 @@ async function _fetchBuildGeneration(): Promise<number | null> {
 }
 
 async function _pollForChanges() {
-    if (!state.autoReloadEnabled || state.running) {
+    if (!state.autoReloadEnabled || state.running || state.completed) {
         return;
     }
 
@@ -530,7 +703,27 @@ function _startAutoReloadPolling() {
 //   payload and starts a fresh run the same way page load did.
 // -----------------------------------------------------------------
 function _reloadFrame() {
-    _pendingSelection = getSelectionFromUi(state.discovery);
+    // Nothing to reload from once Finish has stopped the server
+    if (state.completed) {
+        return;
+    }
+
+    // The scope to restore: the one chosen -- or, before the first discovery has filled the Scope box,
+    // still the one the URL names (_pendingHashIds) or the previous reload kept
+    if (state.discovery) {
+        _pendingSelection = getSelectionFromUi(state.discovery);
+    }
+
+    // The run in progress, if any, is replaced: it ends quietly, and a worker running it is ended,
+    // as is a worker still discovering the tests for the page load or reload before this one
+    _runGeneration++;
+    if (_cancelWorkerRun) {
+        _cancelWorkerRun();
+    }
+
+    if (_cancelDiscovery) {
+        _cancelDiscovery();
+    }
 
     if (_runReject) {
         var pendingReject = _runReject;
@@ -560,9 +753,25 @@ function _reloadFrame() {
 // -----------------------------------------------------------------
 // Host initialization: wire DOM, start the run (worker: directly; browser: via iframe)
 // -----------------------------------------------------------------
+/**
+ * Focuses the app shell when nothing in it has focus. The shell is what scrolls (see base.css), and
+ * the arrow keys, Page Down and Space scroll only what has focus or holds it: with nothing focused --
+ * before the first run, or after a focused button went with the results it was in -- they would go to
+ * the root, which has nothing to scroll.
+ */
+function _keepFocusInShell() {
+    var shell = document.getElementById("appShell");
+    var active = document.activeElement;
+    if (shell && shell.focus && (!active || active === document.body || !shell.contains(active))) {
+        shell.focus({ preventScroll: true });
+    }
+}
+
 function _hostInitialize() {
     installConsoleBridge(state.consoleBridgeInstalled, safeToString);
     window.addEventListener("message", _onFrameMessage);
+
+    _keepFocusInShell();
 
     setStatus("Initializing...");
     setButtonsState();
@@ -655,7 +864,11 @@ function _hostInitialize() {
         dom.runBtn.addEventListener("click", function() {
             if (state.running) {
                 state.setStopRequested(true);
-                if (dom.TARGET !== "worker") {
+                if (dom.TARGET === "worker") {
+                    if (state.activeWorker) {
+                        state.activeWorker.postMessage({ kind: "stop" });
+                    }
+                } else {
                     _postToFrame({ kind: "stop" });
                 }
                 setStatus("Stopping run...");
@@ -671,6 +884,20 @@ function _hostInitialize() {
         dom.finishBtn.addEventListener("click", _finishRun);
     }
 
+    // The summary's failed count is a shortcut for the "Failed only" checkbox
+    if (dom.runSummaryEl) {
+        dom.runSummaryEl.addEventListener("click", function(evt: MouseEvent) {
+            var target = evt.target as HTMLElement | null;
+            if (!dom.failedOnlyToggle || !target || !target.closest || !target.closest(".summary-failed")) {
+                return;
+            }
+
+            // As a click on the checkbox would: its own "change" handler below does the rest
+            dom.failedOnlyToggle.checked = !dom.failedOnlyToggle.checked;
+            fireEvent(dom.failedOnlyToggle, "change");
+        });
+    }
+
     if (dom.reloadBtn) {
         dom.reloadBtn.addEventListener("click", _reloadFrame);
     }
@@ -682,6 +909,21 @@ function _hostInitialize() {
     if (dom.actionsBtn && dom.actionsMenu) {
         createMenu(dom.actionsBtn, dom.actionsMenu);
     }
+
+    createAppearancePanel({
+        item: dom.appearanceItem,
+        button: dom.actionsBtn,
+        panel: dom.appearancePanel,
+        themeInput: dom.themeInput,
+        themeList: dom.themeList,
+        colorblindToggle: dom.colorblindToggle,
+        zoomOut: dom.zoomOutBtn,
+        zoomIn: dom.zoomInBtn,
+        zoomReset: dom.zoomResetBtn,
+        zoomValue: dom.zoomValueEl,
+        // A zoomed page holds fewer controls on a row
+        onZoom: fitToolbar
+    });
 
     // Target switch. Both targets are served by this same session (see ui/target.ts), so moving
     // between them is a plain navigation -- the CLI keeps running and the scope in the hash comes
@@ -709,16 +951,34 @@ function _hostInitialize() {
     }
 
     if (dom.failedOnlyToggle) {
-        dom.failedOnlyToggle.addEventListener("change", applyFailedOnlyFilter);
-    }
-
-    if (dom.autoReloadToggle) {
-        dom.autoReloadToggle.checked = state.autoReloadEnabled;
-        dom.autoReloadToggle.addEventListener("change", function() {
-            state.setAutoReloadEnabled(!!(dom.autoReloadToggle && dom.autoReloadToggle.checked));
+        dom.failedOnlyToggle.addEventListener("change", function() {
+            applyFailedOnlyFilter();
+            _syncFailedOnlyChip();
         });
     }
 
+    // Auto-reload is a setting in the actions menu, ticked while it is on
+    const autoReloadItem = dom.autoReloadItem;
+    if (autoReloadItem) {
+        autoReloadItem.setAttribute("aria-checked", state.autoReloadEnabled ? "true" : "false");
+        autoReloadItem.addEventListener("click", function() {
+            state.setAutoReloadEnabled(!state.autoReloadEnabled);
+            autoReloadItem.setAttribute("aria-checked", state.autoReloadEnabled ? "true" : "false");
+        });
+    }
+
+    // The skip link moves focus to the results without following its href: the hash holds the scope
+    if (dom.skipLink && dom.resultsEl) {
+        dom.skipLink.addEventListener("click", function(evt: MouseEvent) {
+            evt.preventDefault();
+            if (dom.resultsEl) {
+                dom.resultsEl.focus();
+            }
+        });
+    }
+
+    // Last, once every control it may fold is set up and showing its state
+    initToolbarOverflow();
     _startAutoReloadPolling();
 }
 

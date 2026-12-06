@@ -30,6 +30,9 @@ describe("ux frame mode", function () {
     let posted: any[];
     let listeners: { [type: string]: (evt: any) => void };
     let frameWindow: any;
+    // What the stopped suite ran, and how many more of its runs ask to stop
+    let cleanedUp: string[] = [];
+    let stopsLeft = 0;
     let orgConsole: { [level: string]: any };
 
     const PAYLOAD = {
@@ -64,6 +67,27 @@ describe("ux frame mode", function () {
                 });
                 tw.it("would pass", () => {
                     tw.assert.equal(1, 1);
+                });
+            });
+        });
+        // The page's Stop arrives while the first test runs; the suite's after hooks record that they ran
+        win.__tripwireDefine__("/test/stopper", (require: any) => {
+            const tw = require("/tripwire");
+            tw.describe("stopped", () => {
+                tw.afterEach(() => {
+                    cleanedUp.push("afterEach");
+                });
+                tw.after(() => {
+                    cleanedUp.push("after");
+                });
+                tw.it("asks to stop", () => {
+                    if (stopsLeft > 0) {
+                        stopsLeft--;
+                        listeners.message({ data: { kind: "stop" } });
+                    }
+                });
+                tw.it("runs unless stopped", () => {
+                    cleanedUp.push("ran");
                 });
             });
         });
@@ -170,7 +194,11 @@ describe("ux frame mode", function () {
 
         const asserts = events.filter((evt) => evt.kind === "assert");
         assert.isTrue(asserts[0].passed);
-        assert.includes(asserts.filter((evt) => !evt.passed)[0].errorText, "expected 1 to equal 2");
+        const failed = asserts.filter((evt) => !evt.passed)[0];
+        assert.includes(failed.errorText, "expected 1 to equal 2");
+        assert.equal(failed.expected, "2", "the values go with the failure, for the page to show");
+        assert.equal(failed.actual, "1");
+        assert.isFalse("expected" in asserts[0], "a pass has none");
     });
 
     it("sends the reporter's console output to the page", async () => {
@@ -201,6 +229,31 @@ describe("ux frame mode", function () {
 
         assert.equal(done.summary.failed, 1);
         assert.equal(done.summary.passed, 0, "nothing runs after the failure");
+    });
+
+    it("skips the suites and tests yet to start on Stop, but still runs the after hooks of what had, before Run Again reuses the frame", async () => {
+        cleanedUp = [];
+        stopsLeft = 1;
+        await initialize(Object.assign({}, PAYLOAD, { entryIds: [ "/test/stopper" ] }));
+
+        listeners.message({ data: { kind: "run" } });
+        const done = await waitFor("runDone");
+
+        assert.deepEqual(cleanedUp, [ "afterEach", "after" ], "the after hooks ran; the test after the Stop did not");
+        assert.deepEqual(lifecycle().filter((evt) => evt.kind === "testDone").map((evt) => [ evt.testName, evt.endStatus ]),
+            [ [ "asks to stop", "passed" ], [ "runs unless stopped", "skipped" ] ]);
+        assert.deepEqual([ done.summary.passed, done.summary.failed, done.summary.skipped ], [ 1, 0, 1 ], "the test it never ran skipped, not failed");
+
+        // Run Again, in the same frame: the Stop was the last run's alone
+        posted = [];
+        cleanedUp = [];
+        listeners.message({ data: { kind: "run" } });
+        const again = await waitFor("runDone");
+
+        assert.deepEqual(cleanedUp, [ "afterEach", "ran", "afterEach", "after" ]);
+        assert.deepEqual(lifecycle().filter((evt) => evt.kind === "testDone").map((evt) => [ evt.testName, evt.endStatus ]),
+            [ [ "asks to stop", "passed" ], [ "runs unless stopped", "passed" ] ]);
+        assert.equal(again.summary.passed, 2);
     });
 
     it("stops a run the page asks it to stop", async () => {

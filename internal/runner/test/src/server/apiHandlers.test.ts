@@ -173,6 +173,20 @@ describe("server api handlers", () => {
             assert.equal(res.statusCode, 204);
         });
 
+        it("shows none of a batch longer than it keeps, saying so once, and answers 413 before the body arrives", async () => {
+            const { request, logged, res, send } = fakeRequest("POST", "{}");
+            // Declared longer than any batch is kept: the server answers from the length alone
+            (request.req as any).headers = { "content-length": String(512 * 1024 * 1024 + 1) };
+
+            // Answered from the declared length alone: this settles before any of the body is sent
+            await logApiHandler(request);
+
+            assert.equal(res.statusCode, 413);
+            assert.deepEqual(logged, [ "(the page's log lines were not shown: they are longer than 512 MB)" ]);
+            assert.isTrue(res.ended);
+            send();
+        });
+
         it("rejects any other method with a 404", () => {
             const { request, res } = fakeRequest("GET");
 
