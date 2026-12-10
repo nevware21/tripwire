@@ -93,7 +93,7 @@
         "cross-env": "^10.1.0",
         "grunt": "^1.6.3",
         "grunt-cli": "^1.4.3",
-        "puppeteer": "^25.1.0",
+        "puppeteer": "^26.0.0",
         "rollup": "^4.54.0",
         "rollup-plugin-minify-es": "^1.1.1",
         "rollup-plugin-istanbul": "^6.0.0",
@@ -105,6 +105,7 @@
         "copyfiles": "^2.4.1"
     }
 }
+
 
 
 
