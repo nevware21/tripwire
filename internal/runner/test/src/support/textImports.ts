@@ -28,4 +28,5 @@ function _register(ext: string, read: (filename: string) => string): void {
 
 _register(".html", (filename) => fs.readFileSync(filename, "utf8"));
 _register(".css", (filename) => fs.readFileSync(filename, "utf8"));
+_register(".md", (filename) => fs.readFileSync(filename, "utf8"));
 _register(".ico", (filename) => fs.readFileSync(filename).toString("base64"));

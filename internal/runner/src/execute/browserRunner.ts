@@ -18,13 +18,17 @@ import { _buildBundledModuleAsset, _buildModuleAssetRegistry } from "./moduleAss
 import { _createRunPayload } from "./runPayload";
 import { _loadRunnerWorkerScript } from "./worker";
 import { IPromise } from "@nevware21/ts-async";
+import { asString, objHasOwnProperty, strSubstring } from "@nevware21/ts-utils";
 import { _getAssetFile, _getInlineMapAsset, _getRunnerBinAsset, _getSourceAsset, _getVendorAsset, _normalizeAssetUrl } from "./assets";
 import { _startServer } from "../server/server";
+import { _userError } from "../internal/userError";
 import { IServer } from "../interfaces/IServer";
 import { _assetHandler } from "../server/handlers/api/assets";
 import { _createTargetSessionCache, InteractiveTarget } from "./targetSessionCache";
 import { IApiHandler } from "../interfaces/IApiHandler";
 import { IServerRequest } from "../interfaces/IServerRequest";
+import { mergeBrowserThemes } from "../shared/browserTheme";
+import { createUiSettingsApiHandler, createUiSettingsStore } from "./uiSettings";
 
 // Synthetic URLs the concatenated bundle (see `_buildBundledModuleAsset`/`--bundle`) is
 // registered and served under -- one per target, since the browser and worker module graphs
@@ -62,7 +66,6 @@ function _instrumentGraphModules(graph: IBrowserWorkerModuleGraph, cwd: string, 
  * (re)build is needed, and otherwise served as-is from the cache.
  */
 interface ITargetSession {
-    html: string;
     frameHtml: string;
     payload: any;
     moduleAssets: Record<string, string>;
@@ -164,8 +167,6 @@ export async function _startBrowserRunnerSession(graphBuilders: IGraphBuilders, 
         }
         payload.settings.server = server ? { url: server.url, port: server.port, isRunning: !!server.isRunning } : undefined;
 
-        const html = uxProvider.createBrowserRunnerHtml(target as any, parsed.browserStyle || "classic");
-
         // Only the "browser" target's frame executes test modules directly in its own document
         // -- the "worker" target's frame just hosts the postMessage bridge to a real Worker,
         // which loads modules itself via importScripts() using payload.moduleUrls above.
@@ -174,7 +175,7 @@ export async function _startBrowserRunnerSession(graphBuilders: IGraphBuilders, 
             : [];
         const frameHtml = _buildTestFrameHtml(target, moduleScriptUrls);
 
-        return { html, frameHtml, payload, moduleAssets, rawAssets: graph.rawAssets };
+        return { frameHtml, payload, moduleAssets, rawAssets: graph.rawAssets };
     }
 
     // The lazy, per-target build cache: the first request for a target builds and caches its
@@ -242,6 +243,17 @@ export async function _startBrowserRunnerSession(graphBuilders: IGraphBuilders, 
         };
     }
 
+    // The page's Appearance choices for this project, kept by the server (see uiSettings.ts), and
+    // the page itself, built for each request so a choice made since shows on the next load
+    const uiSettings = createUiSettingsStore(cwd, parsed.browserTheme);
+    const createHelp = uxProvider.createHelpHtml;
+    function _pageHtml(target: InteractiveTarget): string {
+        // Built for the target first: a page request is what (re)builds its module graph
+        sessionCache.get(target);
+
+        return uxProvider.createBrowserRunnerHtml(target, parsed.browserStyle || "classic", parsed.browserTheme, uiSettings.chosen());
+    }
+
     const apis: Record<string, any> = {
         "payload": _dynamicJsonApiHandler(() => sessionCache.peek("browser").payload),
         "payload-browser": _dynamicJsonApiHandler(() => sessionCache.peek("browser").payload),
@@ -250,13 +262,14 @@ export async function _startBrowserRunnerSession(graphBuilders: IGraphBuilders, 
             return _loadRunnerWorkerScript(process.cwd(), true);
         }),
         "log": logApiHandler,
-        "result": _reportResultApiHandler
+        "result": _reportResultApiHandler,
+        "ui-settings": createUiSettingsApiHandler(uiSettings)
     };
 
     const context: IServerContext = {
-        getHomePageHtml: () => sessionCache.get("browser").html,
+        getHomePageHtml: () => _pageHtml("browser"),
         getRunnerPageHtml: (pageTarget) => {
-            return sessionCache.get(pageTarget === "worker" ? "worker" : "browser").html;
+            return _pageHtml(pageTarget === "worker" ? "worker" : "browser");
         },
         getServerActions: () => {
             function _setIsolationHeaders(res: any) {
@@ -275,8 +288,9 @@ export async function _startBrowserRunnerSession(graphBuilders: IGraphBuilders, 
                     name: "__tripwire__",
                     handler: (request) => {
                         if (!request.method.isGet) {
-                            request.res.statusCode = 405;
-                            request.res.end("Method Not Allowed");
+                            // As every page and asset of the server's answers a method that is not a GET
+                            request.res.statusCode = 404;
+                            request.res.end("Not Found");
                             return;
                         }
                         const subPath = request.actionUrl || "/";
@@ -285,14 +299,14 @@ export async function _startBrowserRunnerSession(graphBuilders: IGraphBuilders, 
                             request.res.statusCode = 200;
                             request.res.setHeader("content-type", "text/html; charset=utf-8");
                             _setIsolationHeaders(request.res);
-                            request.res.end(sessionCache.get("browser").html);
+                            request.res.end(_pageHtml("browser"));
                             return;
                         }
                         if (subPath === "/worker") {
                             request.res.statusCode = 200;
                             request.res.setHeader("content-type", "text/html; charset=utf-8");
                             _setIsolationHeaders(request.res);
-                            request.res.end(sessionCache.get("worker").html);
+                            request.res.end(_pageHtml("worker"));
                             return;
                         }
                         if (subPath === "/test-frame") {
@@ -332,11 +346,16 @@ export async function _startBrowserRunnerSession(graphBuilders: IGraphBuilders, 
         },
         verbose: !!parsed.verbose,
         bindAddress: parsed.bindAddress,
+        allowedHosts: parsed.allowedHosts,
         fsRoot: parsed.serverRoot ? path.resolve(parsed.serverRoot) : process.cwd(),
         browserStyle: parsed.browserStyle || "classic",
         getFsListingHtml: (style, relativePath, entries, extraHtml) => {
-            return uxProvider.createFsDirListingHtml(style as any, relativePath, entries, extraHtml);
+            return uxProvider.createFsDirListingHtml(style as any, relativePath, entries, extraHtml, mergeBrowserThemes(parsed.browserTheme, uiSettings.chosen()));
         },
+        // The help page, in the listing's theme, from a provider that has one
+        getHelpPageHtml: createHelp ? () => {
+            return createHelp.call(uxProvider, parsed.browserStyle || "classic", mergeBrowserThemes(parsed.browserTheme, uiSettings.chosen()));
+        } : undefined,
         getApiHandler: (apiUrl) => {
             if (!apiUrl) {
                 return undefined;
@@ -344,9 +363,11 @@ export async function _startBrowserRunnerSession(graphBuilders: IGraphBuilders, 
 
             /*
              * Server routing passes API paths with a leading slash (e.g. "/payload").
-             * Accept both forms so UI requests resolve in every launch mode.
+             * Accept both forms so UI requests resolve in every launch mode -- and only the APIs
+             * there are: "/api/constructor" names none, rather than Object's own.
              */
-            return apis[apiUrl] || apis[apiUrl.charAt(0) === "/" ? apiUrl.substring(1) : apiUrl];
+            const name = apiUrl.charAt(0) === "/" ? strSubstring(apiUrl, 1) : apiUrl;
+            return objHasOwnProperty(apis, apiUrl) ? apis[apiUrl] : (objHasOwnProperty(apis, name) ? apis[name] : undefined);
         },
         getAsset(assetUrl: string): IPromise<{ contentType: string, content: Buffer } | undefined | null> | { contentType: string, content: Buffer } | undefined | null {
             const normalizedAssetUrl = _normalizeAssetUrl(assetUrl);
@@ -390,7 +411,7 @@ export async function _startBrowserRunnerSession(graphBuilders: IGraphBuilders, 
             }
 
             if (normalizedAssetUrl.indexOf("/src/") === 0) {
-                return _getSourceAsset(normalizedAssetUrl.substring(1));
+                return _getSourceAsset(strSubstring(normalizedAssetUrl, 1));
             }
 
             if (normalizedAssetUrl === "/runner-client.js") {
@@ -433,7 +454,9 @@ export async function _startBrowserRunnerSession(graphBuilders: IGraphBuilders, 
             completed = true;
 
             if (result && result.error) {
-                rejectCompletion(new Error(String(result.error)));
+                // The run's own error, the page's or the server's (a result too long to keep): the
+                // user's to read, not a failure of the runner's
+                rejectCompletion(_userError(asString(result.error)));
                 return;
             }
 

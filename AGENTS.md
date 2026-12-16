@@ -45,6 +45,8 @@ Two things that catch agents out:
   doc's CLI tables is missing from the help text.
 - [docs/why-tripwire.md](docs/why-tripwire.md) -- what is automatic across the three targets,
   what is fast, comparison with Mocha, Karma, Jest and Vitest, and when not to recommend it.
+- [docs/tour.md](docs/tour.md) -- tripwire's own suite run unchanged on node, in Chrome and in a
+  worker, coverage from the command line and the interactive page, with images of real runs.
 - [docs/performance.md](docs/performance.md) -- mechanisms and measured benchmark results.
 - [docs/llms.txt](docs/llms.txt) -- the same map as this file, in the `llms.txt` convention,
   with published URLs.
@@ -58,9 +60,13 @@ just this file. The points most often missed:
 - **A CLI flag change touches four places**, and the docs tests fail if it does not: both tables in
   `docs/test-runner.md`, the `--help` text in `internal/runner/src/tripwire.ts`, and the JSON block
   in `docs/migration/migrating-from-mocha.md` §10.
-- **`core` and `shim/chai` target ES5.** No optional chaining, no nullish coalescing, no
-  `Symbol.x` without `getKnownSymbol`, no `Map`/`Set` without a guard. `internal/runner` targets
-  ES2018 and is node-only, so it has none of those limits.
+- **`core` and `shim/chai` target ES5.** No optional chaining, no nullish coalescing, no `Symbol.x`
+  without `getKnownSymbol`, no `Map`/`Set` without a guard. Their ES5 builds -- the `iife` and `umd`
+  bundles under `bundle/es5`, and `dist/es5` (the `es6` builds are ES2015 by design) -- fail
+  `npm run package` if any ES2015 syntax reaches them, from our code,
+  a dependency's ES6 build or the minifier, and take each dependency's ES5 build even where its
+  `exports` names an ES6 one. `internal/runner` targets ES2018 and is node-only, so it has none of
+  those limits.
 - **The CLI is a built artifact.** `core/bin/tripwire.js` is bundled from `internal/runner`; source
   changes have no effect until `npm run build` in `internal/runner`. Measuring or testing against a
   stale bundle is the most common way to reach a wrong conclusion here.

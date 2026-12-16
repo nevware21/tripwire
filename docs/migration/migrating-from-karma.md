@@ -78,7 +78,8 @@ still kept in `internal/benchmark/karma/` for the benchmark:
 | `reporters: ["progress", "dots"]` | `--reporter progress` / `--reporter dot` |
 | `autoWatch: true`, `singleRun: false` | `--watch` |
 | `singleRun: true` | the default |
-| `listenAddress`, `hostname` | `--bind-address <address>` |
+| `listenAddress` | `--bind-address <address>` |
+| `hostname` | `--bind-address <address>`, plus `--allowed-host <hostname>` when the browser reaches the server by a name that is not this machine's own (a container's service name, a Selenium grid's or a tunnel's): the server answers only to the machine's own names and the ones allowed, so a page opened by any other does not load |
 | `port` | nothing -- the server listens on a free port chosen at startup and prints the URL |
 | `basePath` | run the CLI from that directory, or make the glob relative to it |
 | `logLevel` | `--verbose` (HTTP request log only -- it prints each request the embedded server answers; there is no general log level) |
@@ -200,7 +201,7 @@ For automated migrations. Every entry is derived from the tables above.
     "reporters": "--reporter",
     "port": null,
     "listenAddress": "--bind-address",
-    "hostname": "--bind-address",
+    "hostname": "--bind-address, plus --allowed-host <hostname> when the browser reaches the server by a name that is not this machine's own",
     "logLevel": "--verbose (HTTP request log only; there is no general log level)",
     "captureTimeout": null,
     "browserNoActivityTimeout": null,
