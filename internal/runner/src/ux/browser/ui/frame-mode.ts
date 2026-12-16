@@ -6,13 +6,16 @@
  * Licensed under the MIT license.
  */
 
-import { createTimeoutPromise } from "@nevware21/ts-async";
+import { createPromise } from "@nevware21/ts-async";
+import { scheduleTimeoutWith } from "@nevware21/ts-utils";
 import { createReporter } from "../../../reporters";
 import { installDefineRegistry, createRequire, getBrowserLoaderContext, buildSuite, setTripwireGlobals } from "../../../shared/moduleLoader";
 import { createSettingsGrepFilter, createSelectionFilter, applyFilters } from "../../../shared/filters";
 import { createBailListener } from "../../../shared/bailListener";
 import { getSuitePartsFromNode, createAssertionLabel } from "../../../shared/suiteNames";
+import { addAssertionValues } from "../../../shared/assertionValues";
 import { collectSuiteAndTests, createEmptyDiscovery } from "../../../shared/discovery";
+import { runnerTimers } from "../../../shared/timers";
 import { resolveUrl, safeToString } from "./utils";
 import { AUTO_FINISH } from "./dom";
 
@@ -161,12 +164,15 @@ async function _runBrowserInFrame(payloadObj: any, selection: any) {
     if (!AUTO_FINISH) {
         runner.addListener({
             onStart: function(event: any, context: any) {
-                if (_frameStopRequested) {
-                    return { action: 2, reason: "Run stopped by user" };
-                }
-
                 var eventType = getEventType(event, context);
                 var ctx = context && context.v;
+
+                // Stop skips (action 1) each suite and test yet to start: they never ran, so they are
+                // skipped, not failed. Never a hook, so the after hooks of what had started still
+                // undo what they set up, before Run Again reuses this frame
+                if (_frameStopRequested && (eventType === listenerEvents.Suite || eventType === listenerEvents.Test)) {
+                    return { action: 1, reason: "Run stopped by user" };
+                }
 
                 if (eventType === listenerEvents.Suite) {
                     _queueLifecycleEvent({ kind: "suiteStart", suiteParts: getSuitePartsFromNode(ctx ? ctx.suite : null) });
@@ -206,12 +212,12 @@ async function _runBrowserInFrame(payloadObj: any, selection: any) {
             onAssert: function(context: any) {
                 var actx = context && context.v ? context.v : context;
                 var errorText = (actx && actx.error) ? safeToString(actx.error && actx.error.message ? actx.error.message : actx.error) : "";
-                _queueLifecycleEvent({
+                _queueLifecycleEvent(addAssertionValues({
                     kind: "assert",
                     passed: !!(actx && actx.passed),
                     label: createAssertionLabel(actx),
                     errorText: errorText
-                });
+                }, actx && actx.error));
             }
         });
     }
@@ -263,7 +269,9 @@ async function _runBrowserInFrame(payloadObj: any, selection: any) {
     // parent's event loop drain it and fire a requestAnimationFrame render cycle before we
     // send "runDone". That way the test results are painted before the status bar updates
     // to "Run complete".
-    await createTimeoutPromise(0, true);
+    await createPromise<void>(function(resolve) {
+        scheduleTimeoutWith(runnerTimers, resolve, 0);
+    });
 
     // Istanbul-instrumented modules write their counters into this frame's own window
     // (the coverage variable name istanbul is configured with, see codecov/instrumenter.ts) --

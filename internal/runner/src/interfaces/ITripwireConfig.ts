@@ -8,6 +8,7 @@
 
 import { BrowserLaunchMode, TestTarget } from "@nevware21/tripwire";
 import { BrowserUiStyle } from "../ux/types/BrowserUiStyle";
+import { IBrowserUiTheme } from "../ux/types/BrowserUiTheme";
 
 /**
  * All configuration options that can appear in a tripwire config file.
@@ -48,6 +49,17 @@ export interface ITripwireConfig {
      * Default browser UI style for interactive mode (default: "classic").
      */
     browserStyle?: BrowserUiStyle;
+
+    /**
+     * How the interactive browser page looks when it opens: a comma separated list (or an array) of
+     * words, each naming one part -- a color scheme (`system`, `light`, `dark`, `dim`), a color
+     * vision setting (`standard`, `colorblind`) or the page's zoom, as a whole percentage from 50% to
+     * 300% -- eg. `"dim,colorblind,125%"`; or, from a JavaScript config, an {@link IBrowserUiTheme}.
+     * A config file nearer the project replaces only the parts it names, and so does
+     * `--browser-theme` over them all. A choice made in the page's own Appearance panel is kept for
+     * the project and takes precedence while the run's value for that part stays the same.
+     */
+    browserTheme?: string | string[] | IBrowserUiTheme;
 
     /**
      * Path to the TypeScript project file (default: "tsconfig.json").
@@ -401,6 +413,22 @@ export interface ITripwireConfig {
      * anything that can reach that address, so it is deliberately opt-in.
      */
     bindAddress?: string;
+
+    /**
+     * Host names the server also answers to, besides this machine's own (loopback, an IP address,
+     * `bindAddress`, its host name, that name with a local network's suffix such as `.local`, and that
+     * name in a domain the machine is in): a port forwarder's or tunnel's public name, a container's
+     * service name -- `tests`, `box.example.com` -- or, with a leading dot, a domain and every name in
+     * it, as `.app.github.dev` (never a top-level domain alone, such as `.com`, nor a public suffix any
+     * site may hold a name in, such as `.co.uk`). An unset or blank entry in a list is skipped. The
+     * server answers a request only when it was sent to one of those names, which keeps another site's
+     * page, pointed at this machine, from reading what the server serves or reporting results; a page
+     * reached by a name it does not know does not load. Config files nearer the project add to the
+     * list, as `--allowed-host` does, and one name alone may be given as a string.
+     *
+     * @since 0.2.0
+     */
+    allowedHosts?: string | string[];
 
     /**
      * Disable starting the embedded HTTP server by default.

@@ -17,6 +17,10 @@ entry states the error text verbatim so it can be matched against build output.
 - [An error printed a wall of `at yo (tripwire.js:2:143518)`](#an-error-printed-a-wall-of-at-yo-tripwirejs2143518)
 - [Another framework's globals win at runtime](#another-frameworks-globals-win-at-runtime)
 - [A custom reporter was rejected or ignored](#a-custom-reporter-was-rejected-or-ignored)
+- [An invalid browser theme, style or allowed host](#an-invalid-browser-theme-style-or-allowed-host)
+- [A page reached by another name is refused](#a-page-reached-by-another-name-is-refused)
+- [A run's result or log lines were not kept](#a-runs-result-or-log-lines-were-not-kept)
+- [Appearance choices are not kept](#appearance-choices-are-not-kept)
 - [Related guides](#related-guides)
 
 ---
@@ -461,6 +465,140 @@ local file, use a path that resolves from the directory you run in (`./reporters
 listener, a `{ listener }` object, or a `createReporter(options)` factory returning either. For
 the browser and worker targets, use a built-in name. See
 [Custom reporters](reporters.md#custom-reporters).
+
+---
+
+## An invalid browser theme, style or allowed host
+
+**Symptom** -- the run stops before anything is served, with one of:
+
+```
+Invalid value for --browser-theme: ...
+Invalid browserTheme value in the tripwire config file '/home/me/.tripwirerc': ...
+```
+
+```
+Invalid value for --browser-style: blue (expected classic or slate)
+Invalid browserStyle value in the tripwire config file '/home/me/.tripwirerc': blue (expected classic or slate)
+```
+
+```
+Invalid value for --allowed-host: "box/tests" is not a host name (expected a name such as tests or box.example.com, or .example.com for a domain and every name in it)
+Invalid value for --allowed-host: ".com" is a top-level domain, which would allow every name in it (expected a domain of your own, such as .example.com, or the host's own name)
+Invalid value for --allowed-host: ".co.uk" is a public suffix, in which any site may hold a name, so it would allow every one of them (expected a domain of your own, such as .example.co.uk, or the host's own name)
+Invalid allowedHosts entry in the tripwire config file '/home/me/.tripwirerc': an allowed host is a host name, not number
+```
+
+**Cause** -- each is checked before the run starts, rather than drawing the page in a theme or
+style it does not have, or allowing a name no request could match. A `browserTheme`,
+`browserStyle` or `allowedHosts` error names the config file it is in, as configs come from the home
+folder and every folder up to the project's. A theme is wrong when it has an unknown word, a zoom outside 50% to
+300%, two different words for the same part, or a part that is not a string (a zoom may be a
+number). An allowed host is wrong when it is not a string, holds a port, a path, a scheme or a
+wildcard, or is a top-level domain alone (`.com`, `.local`) or a public suffix of two labels
+(`.co.uk`, `.com.au`), under which any site may register a name, so either would allow every site's
+names. An unset or blank entry in a list (`[ "tests", process.env.TUNNEL_HOST ]` with the variable
+unset) is skipped, not an error.
+
+**Fix** -- use the words [Themes and accessibility](test-runner.md#themes-and-accessibility) lists
+(`system`, `light`, `dark`, `dim`, `colorblind`, `standard`, and a zoom such as `125%`), `classic`
+or `slate` for a style, and a bare host name for an allowed host: `tests`, `box.example.com`, or
+`.example.com` for a domain and every name in it. To fall back to a farther config file's value,
+leave the setting out, or set it to `null` or `""`.
+
+---
+
+## A page reached by another name is refused
+
+**Symptom** -- the interactive page, opened by a name other than this machine's own (a tunnel's, a
+port forwarder's, a container's service name), does not load. The browser shows:
+
+```
+this server answers only to this machine's own names: it was reached as tests, which is not one -- add that name with --allowed-host
+```
+
+and the runner prints, once for that name (and, after five names, only that further ones are not
+shown -- a page pointed at this machine by one name after another is not one anyone will allow):
+
+```
+Refused GET /__tripwire__/browser: this server answers only to this machine's own names: it was reached as tests, which is not one -- add that name with --allowed-host
+```
+
+**Cause** -- the server answers a request only when it was sent to one of this machine's own names:
+loopback (`localhost`, and any name ending `.localhost`), an IP address, `--bind-address`, its host
+name in full and short, and that short name with a local network's suffix (`box.local`, `box.lan`,
+`box.home`, `box.home.arpa`, `box.internal`, `box.localdomain`) or in a DNS domain the machine is in
+(its host name's own, the Windows domain the user signed in to, and the `domain` and `search` lines
+of `/etc/resolv.conf`). A request to any other name could come from another site's page that has
+pointed its own name at this machine (DNS rebinding): to the browser, that page is the server's own
+origin, so it could read every file the server serves and post results of its own. A tunnel's or
+port forwarder's public name, or a container's service name, is not one the server can know.
+
+**Fix** -- name the host the page is reached by: `--allowed-host tests`, or
+`--allowed-host .app.github.dev` for every name in that domain (`allowedHosts` in a config file).
+Opening the page by the machine's IP address needs nothing allowed.
+
+---
+
+## A run's result or log lines were not kept
+
+**Symptom** -- the run ends with:
+
+```
+Error: the run's result was not kept: it is longer than 512 MB
+```
+
+and the page says
+`The run ended without its result: the run's result was not kept: it is longer than 512 MB. You can close this tab.`
+Or the runner's output shows, in place of a batch of the page's log lines:
+
+```
+(the page's log lines were not shown: they are longer than 512 MB)
+```
+
+**Cause** -- the server keeps a run's result, and each batch of the page's log lines, only up to
+512 MB, close to the longest string Node can hold. A browser or worker run's result carries its
+coverage under `--coverage`, which holds each covered file's source map and source text, so a very
+large project's can grow past it. A batch of log lines that long is a test logging a very large
+value.
+
+**Fix** -- for a result, run the suite in parts (a narrower glob, or `--grep`), or leave `--coverage`
+off for the browser and worker targets and measure coverage on node. For log lines, log a summary of
+the value rather than all of it.
+
+---
+
+## Appearance choices are not kept
+
+**Symptom** -- a choice made in the interactive page's **Appearance** panel shows, but the next
+run's page (or the same page, reloaded) opens without it. With `--verbose`, the runner logs the
+page's `POST /api/ui-settings` with a status other than 200, and the browser's developer tools show
+the error the server answered with, beside the choices then in effect -- one of:
+
+```
+503 {"error":"the Appearance choices were not kept: there is no cache directory to keep them in","chosen":{...}}
+```
+
+```
+503 {"error":"the Appearance choices were not kept: the file that keeps them could not be read, or is a later tripwire's","chosen":{...}}
+```
+
+**Cause** -- in order:
+
+1. **There is no cache directory.** Choices are kept in
+   `node_modules/.cache/tripwire/ui-settings.json`, or a per-user temp folder when there is no
+   `node_modules`. Without `node_modules`, a Windows service -- whose temp folder is the machine's --
+   has neither.
+2. **The file is unreadable, a later tripwire's, or could not be written** (the last answers
+   `they could not be written to <file>: <reason>`). A file it cannot read is not overwritten, so an
+   older tripwire does not lose a newer one's choices.
+
+A page reached by a name that is not this machine's keeps no choice either, as it does not load at
+all: see [A page reached by another name is refused](#a-page-reached-by-another-name-is-refused).
+
+**Fix** -- for the first, run where the project has a `node_modules` folder, or set how the page
+opens with `--browser-theme` (or `browserTheme`) instead -- that needs nothing kept. For the second,
+delete `ui-settings.json`; the next choice made writes a new one.
 
 ---
 
