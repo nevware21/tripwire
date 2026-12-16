@@ -10,7 +10,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { objHasOwnProperty } from "@nevware21/ts-utils";
+import { isFunction, objHasOwnProperty, strStartsWith, strSubstring } from "@nevware21/ts-utils";
 
 /**
  * The directory name created under `node_modules/.cache` (the convention shared by babel, eslint,
@@ -27,15 +27,66 @@ const _CACHE_VERSION = "v1";
 
 let _cacheDirs: { [cwd: string]: string | null } = {};
 
-function _mkDir(dir: string): boolean {
+function _mkDir(dir: string, mode?: number): boolean {
     try {
         // eslint-disable-next-line security/detect-non-literal-fs-filename
-        fs.mkdirSync(dir, { recursive: true });
+        fs.mkdirSync(dir, mode ? { recursive: true, mode: mode } : { recursive: true });
 
         return true;
     } catch (e) {
         return false;
     }
+}
+
+/**
+ * Whether `dir` is `root` or inside it -- `C:\Windows\.tmp` is, `C:\WindowsTemp` and another
+ * drive are not. (Case, on Windows, is the path module's to ignore.)
+ */
+function _isWithin(root: string, dir: string): boolean {
+    const fromRoot = path.relative(root, dir);
+
+    return !path.isAbsolute(fromRoot) && fromRoot !== ".." && !strStartsWith(fromRoot, ".." + path.sep);
+}
+
+/**
+ * The temp folder's cache directory for a project: one per user, and only this user's. Where every
+ * user shares the temp folder (`/tmp`), a directory another user made first -- under a name anyone
+ * can work out -- would let them write the JavaScript a later run executes, so it is created for
+ * this user alone, and one that is not theirs alone is not used.
+ *
+ * Windows gives each user a temp folder of their own, with no owner or mode to check -- but not a
+ * service: one running as LocalSystem has the machine's (under %SystemRoot%), where any user can make
+ * a folder, and so has no cache there.
+ *
+ * @param resolvedCwd - The project's directory.
+ * @returns The directory, or `null` when it could not be made, or is not this user's alone.
+ */
+function _tempCacheDir(resolvedCwd: string): string | null {
+    const systemRoot = process.platform === "win32" ? (process.env.SystemRoot || process.env.windir) : "";
+    if (systemRoot && _isWithin(path.resolve(systemRoot), path.resolve(os.tmpdir()))) {
+        return null;
+    }
+
+    const uid = isFunction(process.getuid) ? process.getuid() : -1;
+    const dir = path.join(os.tmpdir(), _CACHE_DIR_NAME + "-" + (uid >= 0 ? uid + "-" : "") + strSubstring(hashText(resolvedCwd), 0, 16));
+    if (!_mkDir(dir, 0o700)) {
+        return null;
+    }
+
+    if (uid >= 0) {
+        try {
+            // eslint-disable-next-line security/detect-non-literal-fs-filename
+            const stat = fs.lstatSync(dir);
+            // A link, another user's, or one others may write to
+            if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o022) !== 0) {
+                return null;
+            }
+        } catch (e) {
+            return null;
+        }
+    }
+
+    return dir;
 }
 
 /**
@@ -45,7 +96,8 @@ function _mkDir(dir: string): boolean {
  * publishes that directory, so nothing written here can leak into a published package the way a
  * `.tsbuildinfo` dropped next to the tsconfig can. When there is no `node_modules` to write into (a
  * project run straight out of a checkout, or a read-only install) a per-user temp directory is used
- * instead, keyed by the project location so two projects cannot collide.
+ * instead, keyed by the project location so two projects cannot collide, and refused when it is not
+ * the user's alone (see _tempCacheDir).
  *
  * Nothing here is required for correctness -- every caller treats a `null` directory, an unreadable
  * entry and a failed write as a plain cache miss.
@@ -71,10 +123,7 @@ export function getCacheDir(cwd: string): string | null {
     }
 
     if (!result) {
-        const candidate = path.join(os.tmpdir(), _CACHE_DIR_NAME + "-" + hashText(resolvedCwd).substring(0, 16));
-        if (_mkDir(candidate)) {
-            result = candidate;
-        }
+        result = _tempCacheDir(resolvedCwd);
     }
 
     _cacheDirs[resolvedCwd] = result;

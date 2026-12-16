@@ -10,6 +10,15 @@ import { doAwait, IPromise } from "@nevware21/ts-async";
 import { IServerRequest } from "../../../interfaces/IServerRequest";
 
 export function _assetHandler(request: IServerRequest): IPromise<void> | void {
+    const context = request.context;
+    if (request.method.isGet && request.actionUrl === "/help" && context.getHelpPageHtml) {
+        // The server's help page: what it serves (see IServerContext.getHelpPageHtml)
+        const html = context.getHelpPageHtml();
+        request.res.statusCode = 200;
+        request.res.setHeader("content-type", "text/html; charset=utf-8");
+        request.res.end(html);
+        return;
+    }
 
     if (request.method.isGet) {
         return doAwait(request.context.getAsset(request.actionUrl), (asset) => {

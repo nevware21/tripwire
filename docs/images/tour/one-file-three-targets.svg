@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="982" height="528" viewBox="0 0 982 528" role="img" aria-label="The same test file on node, in Chrome and in a web worker">
+  <title>The same test file on node, in Chrome and in a web worker</title>
+  <rect width="982" height="528" rx="8" fill="#0d1117"/>
+  <text font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="14" xml:space="preserve">
+    <tspan x="16.0" y="28" fill="#8b949e">$</tspan><tspan x="24.4" y="28" fill="#c9d1d9"> npx tripwire -p test/tsconfig.test.json --reporter dot test/src/assert/assert.isString.test.ts</tspan>
+    <tspan x="16.0" y="48" fill="#3fb950">.</tspan><tspan x="24.4" y="48" fill="#3fb950">.</tspan><tspan x="32.8" y="48" fill="#3fb950">.</tspan><tspan x="41.2" y="48" fill="#3fb950">.</tspan><tspan x="49.6" y="48" fill="#3fb950">.</tspan>
+    <tspan x="16.0" y="68" fill="#3fb950">.</tspan><tspan x="24.4" y="68" fill="#3fb950">.</tspan><tspan x="32.8" y="68" fill="#3fb950">.</tspan><tspan x="41.2" y="68" fill="#3fb950">.</tspan><tspan x="49.6" y="68" fill="#3fb950">.</tspan>
+    <tspan x="16.0" y="88" fill="#3fb950">.</tspan><tspan x="24.4" y="88" fill="#3fb950">.</tspan><tspan x="32.8" y="88" fill="#3fb950">.</tspan><tspan x="41.2" y="88" fill="#3fb950">.</tspan><tspan x="49.6" y="88" fill="#3fb950">.</tspan>
+    <tspan x="16.0" y="108" fill="#3fb950">.</tspan><tspan x="24.4" y="108" fill="#3fb950">.</tspan>
+    <tspan x="16" y="128"> </tspan>
+    <tspan x="16.0" y="148" fill="#c9d1d9">  </tspan><tspan x="32.8" y="148" fill="#3fb950">17 passing</tspan><tspan x="116.8" y="148" fill="#c9d1d9">  </tspan><tspan x="133.6" y="148" fill="#8b949e">(34ms)</tspan>
+    <tspan x="16" y="168"> </tspan>
+    <tspan x="16.0" y="188" fill="#8b949e">$</tspan><tspan x="24.4" y="188" fill="#c9d1d9"> npx tripwire --target browser -p test/tsconfig.test.json --reporter dot test/src/assert/assert.isString.test.ts</tspan>
+    <tspan x="16.0" y="208" fill="#39c5cf">Launching </tspan><tspan x="100.0" y="208" fill="#56d4dd">browser</tspan><tspan x="158.8" y="208" fill="#39c5cf"> target via Puppeteer...</tspan>
+    <tspan x="16.0" y="228" fill="#3fb950">.</tspan><tspan x="24.4" y="228" fill="#3fb950">.</tspan><tspan x="32.8" y="228" fill="#3fb950">.</tspan><tspan x="41.2" y="228" fill="#3fb950">.</tspan><tspan x="49.6" y="228" fill="#3fb950">.</tspan>
+    <tspan x="16.0" y="248" fill="#3fb950">.</tspan><tspan x="24.4" y="248" fill="#3fb950">.</tspan><tspan x="32.8" y="248" fill="#3fb950">.</tspan><tspan x="41.2" y="248" fill="#3fb950">.</tspan><tspan x="49.6" y="248" fill="#3fb950">.</tspan>
+    <tspan x="16.0" y="268" fill="#3fb950">.</tspan><tspan x="24.4" y="268" fill="#3fb950">.</tspan><tspan x="32.8" y="268" fill="#3fb950">.</tspan><tspan x="41.2" y="268" fill="#3fb950">.</tspan><tspan x="49.6" y="268" fill="#3fb950">.</tspan>
+    <tspan x="16.0" y="288" fill="#3fb950">.</tspan><tspan x="24.4" y="288" fill="#3fb950">.</tspan>
+    <tspan x="16" y="308"> </tspan>
+    <tspan x="16.0" y="328" fill="#c9d1d9">  </tspan><tspan x="32.8" y="328" fill="#3fb950">17 passing</tspan><tspan x="116.8" y="328" fill="#c9d1d9">  </tspan><tspan x="133.6" y="328" fill="#8b949e">(39ms)</tspan>
+    <tspan x="16" y="348"> </tspan>
+    <tspan x="16.0" y="368" fill="#8b949e">$</tspan><tspan x="24.4" y="368" fill="#c9d1d9"> npx tripwire --target worker -p test/tsconfig.test.json --reporter dot test/src/assert/assert.isString.test.ts</tspan>
+    <tspan x="16.0" y="388" fill="#39c5cf">Launching </tspan><tspan x="100.0" y="388" fill="#56d4dd">worker</tspan><tspan x="150.4" y="388" fill="#39c5cf"> target via Puppeteer...</tspan>
+    <tspan x="16.0" y="408" fill="#3fb950">.</tspan><tspan x="24.4" y="408" fill="#3fb950">.</tspan><tspan x="32.8" y="408" fill="#3fb950">.</tspan><tspan x="41.2" y="408" fill="#3fb950">.</tspan><tspan x="49.6" y="408" fill="#3fb950">.</tspan>
+    <tspan x="16.0" y="428" fill="#3fb950">.</tspan><tspan x="24.4" y="428" fill="#3fb950">.</tspan><tspan x="32.8" y="428" fill="#3fb950">.</tspan><tspan x="41.2" y="428" fill="#3fb950">.</tspan><tspan x="49.6" y="428" fill="#3fb950">.</tspan>
+    <tspan x="16.0" y="448" fill="#3fb950">.</tspan><tspan x="24.4" y="448" fill="#3fb950">.</tspan><tspan x="32.8" y="448" fill="#3fb950">.</tspan><tspan x="41.2" y="448" fill="#3fb950">.</tspan><tspan x="49.6" y="448" fill="#3fb950">.</tspan>
+    <tspan x="16.0" y="468" fill="#3fb950">.</tspan><tspan x="24.4" y="468" fill="#3fb950">.</tspan>
+    <tspan x="16" y="488"> </tspan>
+    <tspan x="16.0" y="508" fill="#c9d1d9">  </tspan><tspan x="32.8" y="508" fill="#3fb950">17 passing</tspan><tspan x="116.8" y="508" fill="#c9d1d9">  </tspan><tspan x="133.6" y="508" fill="#8b949e">(24ms)</tspan>
+  </text>
+</svg>

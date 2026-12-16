@@ -54,6 +54,20 @@ describe("shared discovery", () => {
             assert.deepEqual(discovery.suites, ["other", "outer", "outer > inner"]);
         });
 
+        it("lists a suite named after an Object.prototype property like any other", () => {
+            // A class's tests are often grouped under its members' names
+            const discovery = buildDiscovery(() => {
+                [ "constructor", "toString", "valueOf", "hasOwnProperty", "__proto__" ].forEach((name) => {
+                    selfDescribe(name, () => {
+                        selfIt("works", () => {});
+                    });
+                });
+            });
+
+            assert.deepEqual(discovery.suites, [ "__proto__", "constructor", "hasOwnProperty", "toString", "valueOf" ]);
+            assert.equal(discovery.tests.length, 5);
+        });
+
         it("gives every test a fullTitle of its suite title plus its own description", () => {
             const discovery = buildDiscovery(() => {
                 selfDescribe("outer", () => {

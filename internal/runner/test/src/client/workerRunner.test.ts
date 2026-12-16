@@ -21,6 +21,8 @@ describe("client worker runner", function () {
     const g = globalThis as any;
     let messages: any[];
     let scripts: { [url: string]: () => void };
+    // The after hooks the stopped suite ran
+    let cleanedUp: string[] = [];
 
     // The modules the page would serve: tripwire itself, and a test module using it
     function defineModules(scope: any): void {
@@ -47,6 +49,24 @@ describe("client worker runner", function () {
                     });
                     tw.it("would pass", () => {
                         tw.assert.equal(1, 1);
+                    });
+                });
+            }),
+            // The page's Stop arrives while the first test runs, as it would mid-run
+            "/test/stopper.js": () => scope.__tripwireDefine__("/test/stopper", (require: any) => {
+                const tw = require("/tripwire");
+                tw.describe("stopped", () => {
+                    tw.afterEach(() => {
+                        cleanedUp.push("afterEach");
+                    });
+                    tw.after(() => {
+                        cleanedUp.push("after");
+                    });
+                    tw.it("asks to stop", () => {
+                        scope.onmessage({ data: { kind: "stop" } });
+                    });
+                    tw.it("never runs", () => {
+                        tw.assert.fail("ran after Stop");
                     });
                 });
             }),
@@ -136,6 +156,8 @@ describe("client worker runner", function () {
         const failed = asserts.filter((msg) => !msg.passed)[0];
         assert.equal(failed.testName, "fails");
         assert.includes(failed.errorText, "expected 1 to equal 2");
+        assert.equal(failed.expected, "2", "the values go with the failure, for the page to show");
+        assert.equal(failed.actual, "1");
     });
 
     it("sends the reporter's console output to the page", async () => {
@@ -157,6 +179,25 @@ describe("client worker runner", function () {
         const result = messages[messages.length - 1];
         assert.equal(result.summary.failed, 1);
         assert.equal(result.summary.passed, 0, "nothing runs after the failure");
+    });
+
+    it("skips the tests not yet started once the page asks it to stop, and runs in full next time", async () => {
+        const stopper = { moduleUrls: { tripwire: "/tripwire.js", stopper: "/test/stopper.js" }, entryIds: [ "/test/stopper" ] };
+
+        cleanedUp = [];
+        await post({ payload: payload(stopper) });
+        assert.deepEqual(cleanedUp, [ "afterEach", "after" ], "the after hooks of what had started still clean up: only suites and tests are skipped");
+
+        assert.deepEqual(ofKind("testStart").map((msg) => msg.testName), [ "asks to stop" ], "the test after Stop never starts");
+        assert.deepEqual(ofKind("testDone").map((msg) => [ msg.testName, msg.endStatus ]), [ [ "asks to stop", "passed" ], [ "never runs", "skipped" ] ],
+            "it never ran, so it is skipped -- not failed -- as the browser target's frame does");
+        const summary = messages[messages.length - 1].summary;
+        assert.deepEqual([ summary.passed, summary.failed, summary.skipped ], [ 1, 0, 1 ], "and counted so");
+        assert.equal(ofKind("assert").filter((msg) => !msg.passed).length, 0, "and nothing of it ran");
+
+        messages = [];
+        await post({ payload: payload() });
+        assert.deepEqual(ofKind("testStart").map((msg) => msg.testName), [ "passes", "fails" ], "a Stop is for the run it arrived in");
     });
 
     it("only runs the test the page selected, with the run's timeout", async () => {

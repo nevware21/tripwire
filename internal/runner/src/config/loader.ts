@@ -9,10 +9,13 @@
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
+import { arrForEach, asString, isArray, isNullOrUndefined, isString, isUnsafePropKey, objKeys, strTrim } from "@nevware21/ts-utils";
 import { ITripwireConfig } from "../interfaces/ITripwireConfig";
 import { ILoadedConfig } from "../interfaces/ILoadedConfig";
 import { IConfigLoader } from "../interfaces/IConfigLoader";
 import { _userError } from "../internal/userError";
+import { parseAllowedHost } from "../server/hostNames";
+import { mergeBrowserThemeValues, parseBrowserTheme } from "../shared/browserTheme";
 
 /*
  * ---------------------------------------------------------------------------
@@ -206,23 +209,79 @@ export class DefaultConfigLoader implements IConfigLoader {
  */
 
 /**
+ * A setting left unset: undefined (as a JavaScript config's unset environment variable gives), null
+ * or "".
+ */
+function _isUnset(value: any): boolean {
+    return isNullOrUndefined(value) || value === "";
+}
+
+/**
  * Merges an ordered list of loaded configs (index 0 = lowest priority) into a
- * single {@link ITripwireConfig}.  Array-valued keys (grep, ignore, spec, require)
- * are concatenated rather than replaced so that each level can add to the list.
+ * single {@link ITripwireConfig}.  Array-valued keys (grep, ignore, spec, require, allowedHosts)
+ * are concatenated rather than replaced so that each level can add to the list, and
+ * `browserTheme` is merged part by part, so a home config's "colorblind" survives a
+ * project's "125%".
+ *
+ * A `browserTheme`, `browserStyle` or list left unset (see _isUnset) keeps the farther configs'
+ * value, and a list given as a single value is a list of one.
+ *
+ * A `browserTheme`, `browserStyle` or `allowedHosts` entry the run would refuse is refused here,
+ * naming the file it is in: configs come from the home folder and every folder up to the project's,
+ * and once merged there is no telling which one a value came from.
  */
 export function mergeConfigs(configs: ILoadedConfig[]): ITripwireConfig {
-    const ARRAY_KEYS = new Set(["grep", "ignore", "spec", "require"]);
+    const ARRAY_KEYS = new Set(["grep", "ignore", "spec", "require", "allowedHosts"]);
     const result: any = {};
 
     for (let lp = 0; lp < configs.length; lp++) {
         const c: any = configs[lp].config || {};
-        const keys = Object.keys(c);
+        const where = "the tripwire config file '" + (configs[lp].filePath || "(unnamed)") + "'";
+        const themeError = c.browserTheme !== undefined ? parseBrowserTheme(c.browserTheme).error : undefined;
+        if (themeError) {
+            throw _userError("Invalid browserTheme value in " + where + ": " + themeError);
+        }
+
+        if (!_isUnset(c.browserStyle) && !/^(classic|slate)$/i.test(asString(c.browserStyle))) {
+            throw _userError("Invalid browserStyle value in " + where + ": " + c.browserStyle + " (expected classic or slate)");
+        }
+
+        if (!_isUnset(c.allowedHosts)) {
+            arrForEach(isArray(c.allowedHosts) ? c.allowedHosts : [ c.allowedHosts ], (entry) => {
+                // An unset or blank entry (a JavaScript config's unset or empty environment variable) is no
+                // value, as a blank name among --allowed-host's is not (parseArgs skips it too)
+                const hostError = _isUnset(entry) || (isString(entry) && !strTrim(entry)) ? undefined : parseAllowedHost(entry).error;
+                if (hostError) {
+                    throw _userError("Invalid allowedHosts entry in " + where + ": " + hostError);
+                }
+            });
+        }
+
+        const keys = objKeys(c);
         for (let kp = 0; kp < keys.length; kp++) {
             const k = keys[kp];
-            if (ARRAY_KEYS.has(k) && Array.isArray(c[k])) {
-                result[k] = (result[k] || []).concat(c[k]);
+            if (isUnsafePropKey(k)) {
+                // "__proto__" in a JSON config is a key like any other, which set here would change
+                // the merged config's prototype instead
+                continue;
+            }
+
+            const value = c[k];
+            if (ARRAY_KEYS.has(k)) {
+                if (!_isUnset(value)) {
+                    result[k] = (result[k] || []).concat(isArray(value) ? value : [ value ]);
+                }
+            } else if (k === "browserTheme") {
+                // mergeBrowserThemeValues keeps the farther theme's parts for a null or "" one
+                if (value !== undefined) {
+                    result[k] = result[k] !== undefined ? mergeBrowserThemeValues(result[k], value) : value;
+                }
+            } else if (k === "browserStyle") {
+                if (!_isUnset(value)) {
+                    result[k] = value;
+                }
             } else {
-                result[k] = c[k];
+                result[k] = value;
             }
         }
     }

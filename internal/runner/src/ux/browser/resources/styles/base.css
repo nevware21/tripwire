@@ -1,23 +1,152 @@
-* { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; min-width: 320px; }
-body {
+/*
+ * The rules for elements of any kind name the app shell, so content of a test's own in the page is
+ * never restyled -- inside :where(), which counts for nothing, so the rules for classes below still
+ * outrank them.
+ */
+:where(.app-shell, .app-shell *) { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+.app-shell :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+/* Text for a screen reader only: what a glyph or a colour says to everyone else */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+/* The first thing Tab reaches: past the header and the controls, straight to the results */
+.skip-link {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 40;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--on-accent);
+  transform: translateY(-200%);
+}
+.skip-link:focus {
+  transform: none;
+}
+.results-tree:focus,
+.app-shell:focus {
+  outline: none;
+}
+/*
+ * Everything tripwire draws is in the app shell, which carries the style's colours, the theme and
+ * the zoom chosen in the Appearance panel (its own --ui-zoom, see ui/theme.ts) -- and nothing outside
+ * it does, so none of it reaches the body, the root or a test's own frame, and the zoom is never the
+ * browser's. Inside, a viewport unit is zoomed too: divide one by --ui-zoom to keep it to the
+ * window, as the sizes here do.
+ *
+ * The shell fills the window and is what scrolls, rather than the page: its scrollbar is then its
+ * own, and dark in a dark theme as its color-scheme says, where the root's -- which the page leaves
+ * alone -- would stay light, as would the window's edge when it is pulled past the end. Being the
+ * window's size, its background is one gradient however long the results run.
+ */
+.app-shell {
+  zoom: var(--ui-zoom, 1);
+  width: 100%;
+  min-width: calc(320px / var(--ui-zoom, 1));
+  height: calc(100vh / var(--ui-zoom, 1));
+  /* The window less a phone's address bar, where the browser knows it */
+  height: calc(100dvh / var(--ui-zoom, 1));
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 14px;
   font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
   line-height: 1.4;
   color: var(--ink);
   background: var(--bg);
 }
-.app-shell {
-  width: 100%;
-  min-width: 320px;
-  padding: 14px;
+/*
+ * Printed, the shell is as long as its content, at the page's own size: a scrolling box the height
+ * of the window would print its first screen alone.
+ */
+@media print {
+  .app-shell {
+    --ui-zoom: 1 !important;
+    zoom: 1;
+    height: auto;
+    min-width: 0;
+    overflow: visible;
+  }
+  /* The panes that scroll on screen print whole -- a long log, or a long assertion diff -- when their
+   * <details> is open: a browser prints a closed one closed */
+  .app-shell #logs,
+  .app-shell .assert-details pre {
+    max-height: none;
+    overflow: visible;
+  }
+}
+/*
+ * A browser without CSS zoom (Firefox before 126) shows the page at 100%: the zoom is taken as 1
+ * everywhere it divides a size -- over the shell's own --ui-zoom, which the server drew -- and the
+ * panel's Zoom, which could do nothing, is not offered (ui/theme.ts's fitLayout reads it as 1 too).
+ */
+@supports not (zoom: 1) {
+  .app-shell {
+    --ui-zoom: 1 !important;
+  }
+  .appearance-field.appearance-zoom {
+    display: none;
+  }
+}
+/*
+ * The title on the left, and the Target picker and the actions menu on the right: which target this
+ * page runs is part of what the page is, and the menu holds what is not part of a run, rather than
+ * either being one of the controls for a run.
+ */
+.app-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 16px;
+}
+.app-title {
+  min-width: 0;
+}
+/* Kept on the right, as one group, when a narrow window wraps it under the title */
+.app-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
 }
 .app-header h1 {
   margin: 0;
   font-size: 1.25rem;
 }
 .app-header p {
-  margin: 6px 0 10px;
+  margin: 4px 0 8px;
   color: var(--muted);
+}
+.app-meta {
+  font-size: 0.85rem;
+}
+/*
+ * The controls and the status line stay at the top of the window while the results scroll under
+ * them, so Run, Stop and the run's totals are never a scroll away.
+ */
+.toolbar {
+  position: sticky;
+  /* At the shell's edge: a scroller keeps its own padding clear above what sticks in it */
+  top: -14px;
+  z-index: 20;
+  margin: 0 -14px 10px;
+  padding: 8px 14px 0;
+  background: var(--toolbar-bg);
+  border-bottom: 1px solid var(--border-subtle);
+  backdrop-filter: blur(6px);
 }
 .controls {
   display: flex;
@@ -56,7 +185,7 @@ body {
 }
 .control-check {
   min-height: 34px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: 8px;
   background: var(--panel);
   color: var(--ink);
@@ -71,11 +200,11 @@ body {
   margin: 0;
 }
 .filter-input {
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: 8px;
   background: var(--panel);
   color: var(--ink);
-  padding: 6px 10px;
+  padding: 6px 32px 6px 10px;
   min-height: 34px;
   width: 100%;
 }
@@ -92,16 +221,37 @@ body {
   flex: 0 0 auto;
 }
 /*
- * Resets the Scope box back to "every test". Sits outside the input rather than as an "x" inside it
- * so that it says what it does -- the case it exists for is a scope arrived at by clicking a
- * result's "run again" button, where the question being asked is "how do I get back?".
+ * Resets the Scope box back to "every test": the x at the end of the box, as in a search field,
+ * named "Clear scope" for a screen reader and in its tooltip. It is only there while there is a
+ * scope to clear -- the case it exists for is a scope arrived at by clicking a result's "run again"
+ * button, where the question being asked is "how do I get back?".
  */
-.scope-clear {
-  flex: 0 0 auto;
-  white-space: nowrap;
+.filter-input-wrap .scope-clear {
+  position: absolute;
+  top: 50%;
+  right: 5px;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  min-height: 0;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+}
+.filter-input-wrap .scope-clear:hover {
+  background: var(--state-running-bg);
+  color: var(--ink);
+}
+.filter-input-wrap .scope-clear:disabled {
+  visibility: hidden;
 }
 .control-select {
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: 8px;
   background: var(--panel);
   color: var(--ink);
@@ -112,8 +262,8 @@ body {
   opacity: 0.65;
 }
 /*
- * The "..." actions menu. Everything that is not "what do I run" and "run it" lives in here, so
- * the controls stay one row at any width rather than reflowing into two.
+ * The "..." actions menu, at the top right after the Target picker. Everything that is not "what do
+ * I run" and "run it" lives in here, along with the controls a narrow window folds away.
  */
 .menu-wrap {
   position: relative;
@@ -121,6 +271,7 @@ body {
 }
 button.icon-btn {
   min-width: 34px;
+  min-height: 34px;
   padding: 6px 9px;
   font-size: 1.05rem;
   line-height: 1;
@@ -130,13 +281,22 @@ button.icon-btn {
   top: 100%;
   right: 0;
   margin-top: 4px;
-  min-width: 208px;
+  /*
+   * Never wider than the window, so on a phone at a high zoom it stays on screen -- it opens
+   * leftwards from the ⋮ button, and past the left edge it could not be scrolled to -- with its
+   * entries wrapping instead
+   */
+  min-width: min(208px, calc(100vw / var(--ui-zoom, 1) - 28px));
+  max-width: calc(100vw / var(--ui-zoom, 1) - 28px);
   padding: 4px;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 8px;
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.22);
   z-index: 30;
+  /* Scrolls rather than running off the bottom of a short window */
+  max-height: calc(100vh / var(--ui-zoom, 1) - 80px);
+  overflow-y: auto;
 }
 /*
  * The menu is shown and hidden with the `hidden` attribute so it leaves the accessibility tree
@@ -146,11 +306,12 @@ button.icon-btn {
 .menu-list[hidden] {
   display: none;
 }
-button.menu-item {
+button.menu-item,
+a.menu-item {
   display: block;
   width: 100%;
   text-align: left;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   background: transparent;
   color: var(--ink);
   border: 1px solid transparent;
@@ -159,11 +320,27 @@ button.menu-item {
   min-height: 32px;
   font-size: 0.85rem;
 }
+/* A link entry (to a page of the server's own) drawn as the button entries are */
+a.menu-item {
+  box-sizing: border-box;
+  line-height: normal;
+  text-decoration: none;
+  cursor: pointer;
+}
+/* The arrow saying a link entry opens in a new tab */
+.menu-hint {
+  float: right;
+  margin-left: 12px;
+  color: var(--muted);
+}
 button.menu-item:hover,
-button.menu-item:focus {
+button.menu-item:focus,
+a.menu-item:hover,
+a.menu-item:focus {
   background: var(--state-running-bg);
 }
 button.menu-item:focus-visible,
+a.menu-item:focus-visible,
 button.icon-btn:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
@@ -173,17 +350,117 @@ button.icon-btn:focus-visible {
  * `disabled` button is skipped by both, so a keyboard user would never learn the action exists.
  * See setButtonsState, which drives this for "Finish & Stop Server".
  */
-button.menu-item[aria-disabled="true"] {
+button.menu-item[aria-disabled="true"],
+a.menu-item[aria-disabled="true"] {
   opacity: 0.5;
   cursor: default;
 }
-button.menu-item[aria-disabled="true"]:hover {
+button.menu-item[aria-disabled="true"]:hover,
+a.menu-item[aria-disabled="true"]:hover {
   background: transparent;
 }
 .menu-separator {
-  height: 1px;
   margin: 4px 2px;
-  background: var(--border);
+  border-top: 1px solid var(--border);
+}
+/* Sets the folded Target apart from the folded settings above it, when both are in the menu */
+#foldedControls .menu-check:not([hidden]) ~ .menu-group::before {
+  content: "";
+  display: block;
+  margin: 4px 2px;
+  border-top: 1px solid var(--border);
+}
+.menu-group-label {
+  padding: 4px 10px 2px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+/*
+ * Choices and settings -- the target and settings folded in from a narrow window, and Auto-reload:
+ * the one in use, or a setting that is on, carries a tick, and the others leave its space empty
+ */
+button.menu-radio,
+button.menu-check {
+  position: relative;
+  padding-left: 28px;
+}
+button.menu-radio[aria-checked="true"] {
+  font-weight: 600;
+}
+button.menu-radio[aria-checked="true"]::before,
+button.menu-check[aria-checked="true"]::before {
+  content: "✓";
+  position: absolute;
+  left: 10px;
+  color: var(--accent);
+}
+/*
+ * The Appearance panel (ui/appearance.ts): a dialog the actions menu opens, in the menu's place and
+ * drawn like it. The theme's list overlays the rows below it, so the panel itself never scrolls.
+ */
+.appearance-panel {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 30;
+  display: grid;
+  gap: 10px;
+  width: 280px;
+  max-width: calc(100vw / var(--ui-zoom, 1) - 28px);
+  margin-top: 4px;
+  padding: 6px 12px 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.22);
+}
+.appearance-panel[hidden] {
+  display: none;
+}
+/* It takes focus itself only to keep a click on its background inside it, not to be seen */
+.appearance-panel:focus {
+  outline: none;
+}
+/* Each row may shrink to the panel, which a phone at a high zoom narrows, rather than widen it */
+.appearance-panel > * {
+  min-width: 0;
+}
+.appearance-panel .menu-group-label {
+  padding: 4px 0 0;
+}
+.appearance-field {
+  display: grid;
+  gap: 4px;
+}
+.appearance-panel .filter-input {
+  padding-right: 10px;
+}
+.appearance-check {
+  justify-self: start;
+  white-space: normal;
+}
+/* Wraps rather than spilling out of a panel narrowed by a phone at a high zoom */
+.zoom-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.zoom-value {
+  min-width: 3.5em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.zoom-reset {
+  margin-left: auto;
+}
+/* At either end of the zoom: still focusable, so a keyboard on it stays put (see ui/appearance.ts) */
+.zoom-control button[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
 }
 /*
  * Custom-styled suggestion dropdown, deliberately not a native <datalist> popup -- datalist
@@ -225,6 +502,12 @@ button.menu-item[aria-disabled="true"]:hover {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* The typed words, picked out in each suggestion (see autocomplete.ts's _fillHighlighted) */
+.autocomplete-text mark {
+  background: var(--mark-bg);
+  color: inherit;
+  border-radius: 2px;
+}
 /*
  * Says whether a row is a suite or a single test. The two are searched together in one list, and
  * a suite's title is a prefix of every test title under it, so without this the rows for
@@ -246,6 +529,9 @@ button.menu-item[aria-disabled="true"]:hover {
 .autocomplete-item.active {
   background: var(--state-running-bg);
 }
+.autocomplete-item.active {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
 .autocomplete-empty,
 .autocomplete-more {
   padding: 6px 10px;
@@ -253,27 +539,46 @@ button.menu-item[aria-disabled="true"]:hover {
   font-size: 0.8rem;
   font-style: italic;
 }
-button {
+:where(.app-shell) button {
   border: 1px solid var(--accent);
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   border-radius: 8px;
   padding: 7px 12px;
   cursor: pointer;
+  font: inherit;
+  font-size: 0.9rem;
 }
 button.stop-mode {
   border-color: var(--bad);
   background: var(--bad);
-  color: #fff;
+  color: var(--on-bad);
 }
-button:disabled {
+:where(.app-shell) button:disabled {
   opacity: 0.65;
   cursor: default;
+}
+/* Inputs and selects take the page's font, so they read like everything else on it */
+:where(.app-shell) input,
+:where(.app-shell) select {
+  font: inherit;
+  font-size: 0.9rem;
+}
+:where(.app-shell) button[hidden] {
+  display: none;
+}
+/* Its label changes between Run, Stop and Run Again; one width keeps the toolbar from shifting */
+#runBtn {
+  min-width: 6.5em;
+}
+/* A control folded into the actions menu because its row is too narrow (see ui/overflow.ts) */
+.app-shell .is-folded {
+  display: none;
 }
 button.ghost {
   background: var(--panel);
   color: var(--ink);
-  border-color: var(--border);
+  border-color: var(--control-border);
 }
 button.tiny-btn {
   min-height: 26px;
@@ -281,78 +586,164 @@ button.tiny-btn {
   padding: 3px 8px;
   background: var(--panel);
   color: var(--ink);
-  border-color: var(--border);
+  border-color: var(--control-border);
 }
 .status-row {
   display: flex;
-  justify-content: space-between;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
+  gap: 6px 10px;
+  padding-bottom: 8px;
 }
 #status {
   font-weight: 600;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+/* The run's totals, the assertion count and Clear Results: on the right, even when the line wraps */
+.status-meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 10px;
+  margin-left: auto;
 }
 #assertCount {
   color: var(--muted);
-  font-size: 0.9rem;
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+/* Clear Results, at the end of the status line it clears: an icon, named for a screen reader */
+button.status-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 4px;
+  color: var(--muted);
+}
+button.status-clear:hover {
+  color: var(--ink);
+  background: var(--state-running-bg);
+}
+/*
+ * The run's totals. The failed count is a button: it turns "Failed only" on and off, so the way
+ * from "3 failed" to the three failures is one click.
+ */
+.run-summary {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.run-summary[hidden],
+.summary-chip[hidden] {
+  display: none;
+}
+.summary-chip,
+button.summary-chip {
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.3;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 9px;
+  min-height: 0;
+  white-space: nowrap;
+  background: var(--panel);
+  color: var(--muted);
+}
+.summary-passed {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+button.summary-failed {
+  color: var(--on-bad);
+  background: var(--bad);
+  border-color: var(--bad);
+}
+button.summary-failed[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--bad);
+}
+.summary-duration {
+  font-weight: 400;
+  border-style: dashed;
 }
 .results-main {
   width: 100%;
 }
+/* Says what "Failed only" is hiding, so an empty list does not read as "nothing ran" */
+.filter-note {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-style: italic;
+}
+.filter-note[hidden] {
+  display: none;
+}
+/*
+ * The results grow with the page and scroll with it -- a scrolling panel of its own put a second
+ * scrollbar inside the page's.
+ */
 .results-tree {
   width: 100%;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--panel);
-  min-height: 52vh;
-  max-height: 74vh;
-  overflow: auto;
+  min-height: calc(40vh / var(--ui-zoom, 1));
+  overflow-x: auto;
   padding: 10px;
 }
+/* A node's left edge is its state: running, passed, failed or skipped */
 .suite-node,
 .test-node {
   border: 1px solid var(--border-subtle);
-  border-left-width: 6px;
+  border-left-width: 4px;
   border-radius: 8px;
   margin-bottom: 8px;
   background: var(--panel-soft);
 }
-.suite-tone-1 { border-left-color: var(--suite-tone-1); }
-.suite-tone-2 { border-left-color: var(--suite-tone-2); }
-.suite-tone-3 { border-left-color: var(--suite-tone-3); }
-.test-tone-1 { border-left-color: var(--test-tone-1); }
-.test-tone-2 { border-left-color: var(--test-tone-2); }
-.test-tone-3 { border-left-color: var(--test-tone-3); }
-
 .suite-running,
 .test-running {
+  border-left-color: var(--running);
   background: var(--state-running-bg);
 }
-
 .suite-passed {
+  border-left-color: var(--ok);
   background: var(--suite-state-passed-bg, var(--state-passed-bg));
 }
-
 .test-passed {
+  border-left-color: var(--ok);
   background: var(--test-state-passed-bg, var(--state-passed-bg));
 }
-
 .suite-failed {
+  border-left-color: var(--bad);
   background: var(--suite-state-failed-bg, var(--state-failed-bg));
 }
-
 .test-failed {
+  border-left-color: var(--bad);
   background: var(--test-state-failed-bg, var(--state-failed-bg));
 }
+.suite-skipped,
+.test-skipped {
+  border-left-color: var(--border);
+}
+/*
+ * A row's name takes the room there is and its statuses wrap under it when there is not, rather
+ * than the two overlapping on a narrow window.
+ */
 .suite-summary,
 .test-summary {
   list-style: none;
   cursor: pointer;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 6px 10px;
   padding: 7px 10px;
 }
 .suite-summary {
@@ -367,7 +758,7 @@ button.tiny-btn {
   flex-direction: column;
   gap: 1px;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 220px;
 }
 .suite-title {
   display: inline-flex;
@@ -375,8 +766,22 @@ button.tiny-btn {
   gap: 8px;
   font-weight: 700;
   letter-spacing: 0.01em;
+  min-width: 0;
 }
-.suite-marker {
+.suite-name,
+.test-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.test-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.suite-marker,
+.test-marker {
   width: 14px;
   height: 14px;
   display: inline-flex;
@@ -387,17 +792,20 @@ button.tiny-btn {
   font-weight: 700;
   flex: 0 0 14px;
 }
-.suite-marker.marker-passed {
+.marker-passed {
   color: var(--ok);
 }
-.suite-marker.marker-failed {
+.marker-failed {
   color: var(--bad);
 }
-.suite-marker.marker-pending {
+.marker-pending,
+.marker-skipped {
   color: var(--muted);
 }
-.suite-marker.marker-running {
+.marker-running {
   color: var(--running);
+}
+.suite-marker.marker-running {
   border: 2px solid var(--border-subtle);
   border-top-color: var(--running);
   border-radius: 50%;
@@ -411,22 +819,19 @@ button.tiny-btn {
     transform: rotate(360deg);
   }
 }
-.suite-path {
-  color: var(--muted);
-  font-size: 0.76rem;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+@media (prefers-reduced-motion: reduce) {
+  .suite-marker.marker-running {
+    animation: none;
+  }
 }
-.suite-statuses {
+.suite-statuses,
+.test-statuses {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
-}
-.suite-label,
-.test-label {
-  flex: 1;
-  word-break: break-word;
+  margin-left: auto;
 }
 .suite-children {
   padding: 0 8px 8px 16px;
@@ -439,26 +844,70 @@ button.tiny-btn {
   margin: 0;
   padding: 0;
   font-family: Consolas, "Courier New", monospace;
-  font-size: 12px;
+  font-size: 0.75rem;
   border: 1px solid var(--border-subtle);
   border-radius: 6px;
   overflow: hidden;
-  background: white;
+  background: var(--assert-bg);
+}
+.assert-list:empty {
+  display: none;
 }
 .assert-item {
   display: block;
   padding: 3px 8px 3px 10px;
   border-left: 3px solid transparent;
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 .assert-item:nth-child(even) {
-  background: rgba(127, 127, 127, 0.14);
+  background: rgba(127, 127, 127, 0.1);
 }
 .assert-item:hover {
-  background: rgba(127, 127, 127, 0.24);
+  background: rgba(127, 127, 127, 0.2);
 }
 .assert-pass { color: var(--ok); border-left-color: var(--ok); }
 .assert-fail { color: var(--bad); border-left-color: var(--bad); }
+.assert-message {
+  font-weight: 600;
+}
+/* A failure's expected and actual values, one above the other so the two line up */
+.assert-values {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 2px 10px;
+  margin: 4px 0 2px 16px;
+  color: var(--ink);
+}
+.assert-key {
+  color: var(--muted);
+  font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.assert-value {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.assert-details {
+  margin: 2px 0 2px 16px;
+  color: var(--muted);
+}
+.assert-details > summary {
+  cursor: pointer;
+  font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
+  font-size: 0.75rem;
+}
+.assert-details pre {
+  margin: 4px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 260px;
+  overflow-y: auto;
+  color: var(--ink);
+}
 .status-chip {
   font-size: 0.76rem;
   border: 1px solid var(--border);
@@ -483,7 +932,9 @@ button.tiny-btn {
 .status-running { color: var(--running); border-color: var(--running); }
 .status-passed { color: var(--ok); border-color: var(--ok); }
 .status-failed { color: var(--bad); border-color: var(--bad); }
-.status-pending { color: var(--muted); border-color: var(--border); }
+.status-pending,
+.status-skipped { color: var(--muted); border-color: var(--border); }
+.status-skipped { border-style: dashed; }
 .log-panel {
   margin-top: 10px;
   border: 1px solid var(--border);
@@ -492,13 +943,11 @@ button.tiny-btn {
 }
 .log-panel > summary {
   cursor: pointer;
-  list-style: none;
   padding: 8px 10px;
   font-weight: 600;
-  border-bottom: 1px solid var(--border-subtle);
 }
-.log-panel > summary::-webkit-details-marker {
-  display: none;
+.log-panel[open] > summary {
+  border-bottom: 1px solid var(--border-subtle);
 }
 #logs {
   background: var(--log-bg);
@@ -506,15 +955,101 @@ button.tiny-btn {
   max-height: 220px;
   overflow: auto;
   font-family: Consolas, "Courier New", monospace;
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.35;
   padding: 10px;
+  border-radius: 0 0 10px 10px;
 }
-.log-line { white-space: pre-wrap; word-break: break-word; }
+.log-line { white-space: pre-wrap; word-break: break-word; min-height: 1.35em; }
 .log-error { color: var(--log-error); }
 .log-warn { color: var(--log-warn); }
-@media (max-width: 980px) {
-  .controls {
-    grid-template-columns: 1fr 1fr;
+/*
+ * The terminal colours the reporters write for the CLI, drawn the same in the log panel (see
+ * ui/ansi.ts). The panel is dark in every theme, so this is one palette: GitHub's dark-theme ANSI
+ * colours, the ones the docs' reporter images use (docs/scripts/genReporterImages.js).
+ */
+#logs .ansi-fg-30 { color: #484f58; }
+#logs .ansi-fg-31 { color: #f85149; }
+#logs .ansi-fg-32 { color: #3fb950; }
+#logs .ansi-fg-33 { color: #d29922; }
+#logs .ansi-fg-34 { color: #58a6ff; }
+#logs .ansi-fg-35 { color: #bc8cff; }
+#logs .ansi-fg-36 { color: #39c5cf; }
+#logs .ansi-fg-37 { color: #b1bac4; }
+#logs .ansi-fg-90 { color: #8b949e; }
+#logs .ansi-fg-91 { color: #ff7b72; }
+#logs .ansi-fg-92 { color: #56d364; }
+#logs .ansi-fg-93 { color: #e3b341; }
+#logs .ansi-fg-94 { color: #79c0ff; }
+#logs .ansi-fg-95 { color: #d2a8ff; }
+#logs .ansi-fg-96 { color: #56d4dd; }
+#logs .ansi-fg-97 { color: #f0f6fc; }
+#logs .ansi-bg-40 { background-color: #484f58; }
+#logs .ansi-bg-41 { background-color: #f85149; }
+#logs .ansi-bg-42 { background-color: #3fb950; }
+#logs .ansi-bg-43 { background-color: #d29922; }
+#logs .ansi-bg-44 { background-color: #58a6ff; }
+#logs .ansi-bg-45 { background-color: #bc8cff; }
+#logs .ansi-bg-46 { background-color: #39c5cf; }
+#logs .ansi-bg-47 { background-color: #b1bac4; }
+#logs .ansi-bg-100 { background-color: #8b949e; }
+#logs .ansi-bg-101 { background-color: #ff7b72; }
+#logs .ansi-bg-102 { background-color: #56d364; }
+#logs .ansi-bg-103 { background-color: #e3b341; }
+#logs .ansi-bg-104 { background-color: #79c0ff; }
+#logs .ansi-bg-105 { background-color: #d2a8ff; }
+#logs .ansi-bg-106 { background-color: #56d4dd; }
+#logs .ansi-bg-107 { background-color: #f0f6fc; }
+#logs .ansi-bold { font-weight: 700; }
+#logs .ansi-dim { opacity: 0.7; }
+#logs .ansi-italic { font-style: italic; }
+#logs .ansi-underline { text-decoration: underline; }
+/*
+ * The compact layout, for a window that is small for the page at its zoom: the app shell's
+ * layout-short and layout-narrow, set by runner.html and ui/theme.ts's fitLayout. They stand in for
+ * media queries, which measure the window alone -- at 200% a 1200px window holds only a 600px page.
+ *
+ * On a small screen the controls wrap to several rows, and kept at the top they would take a third
+ * of it -- there they scroll away with the page instead.
+ */
+.app-shell.layout-short .toolbar {
+  position: static;
+}
+.app-shell.layout-narrow {
+  padding: 10px;
+}
+.app-shell.layout-narrow .toolbar {
+  position: static;
+  margin: 0 -10px 10px;
+  padding: 6px 10px 0;
+}
+/* Narrow enough to share a line with Run once Failed only has folded away */
+.app-shell.layout-narrow .filter-inline {
+  flex-basis: 200px;
+  min-width: 0;
+}
+.app-shell.layout-narrow .suite-children,
+.app-shell.layout-narrow .test-body {
+  padding-left: 8px;
+}
+/*
+ * Forced colours (Windows High Contrast): the system's few colours replace all of the above, and
+ * backgrounds and shadows go. What those alone showed gets a system colour that stays: the row the
+ * arrow keys are on in a list (focus stays in its input), the failed count while Failed only is
+ * on, and the turning part of a running suite's marker.
+ */
+@media (forced-colors: active) {
+  .autocomplete-item.active {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  button.summary-failed[aria-pressed="true"] {
+    outline: 2px solid ButtonText;
+    outline-offset: 2px;
+  }
+  .suite-marker.marker-running {
+    forced-color-adjust: none;
+    border-color: GrayText;
+    border-top-color: Highlight;
   }
 }

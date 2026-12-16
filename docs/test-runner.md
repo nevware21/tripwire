@@ -60,34 +60,102 @@ opened (default: `puppeteer`):
 | `open` | Starts the embedded server and opens it in the OS's default browser (`start`/`open`/`xdg-open`). Requires the server to stay running, so `--no-server` is ignored (with a warning) in this mode. |
 | `manual` | Starts the server and prints its URL; you open it yourself. Useful for switching between the `browser`/`worker` tabs from the same session: nothing is built up front -- each target's module graph is built the first time that target is requested from the page, and rebuilt on a later request if its sources have changed. |
 
-An optional `:style` suffix (`classic` or `slate`, default `classic`) picks the UI theme for
-`open`/`manual` sessions -- `--browser-style` sets the same thing independently.
+An optional `:style` suffix (`classic` or `slate`, default `classic`) picks the UI style for
+`open`/`manual` sessions -- `--browser-style` sets the same thing independently. Both styles come
+in every theme -- light, dark, low light and color-blind safe, at any zoom from 50% to 300% --
+which `--browser-theme` picks and the page's own Appearance panel changes: see
+[Themes and accessibility](#themes-and-accessibility).
 
 ### The interactive page
 
 `open` and `manual` launches serve a page from which you run and re-run tests without restarting
-the CLI. One session serves both targets -- `/browser` and `/worker` -- and the page is the same
-on each. Everything on it is keyboard-reachable; the controls, left to right:
+the CLI. One session serves both targets -- `/__tripwire__/browser` and `/__tripwire__/worker` -- and the page is the same
+on each. The page itself is built for the browsers of 2021 on: Chrome and Edge 88, Firefox 78 and
+Safari 14 or later (the tests it runs have only the limits of the browser they run in; an older one
+shows the page without its themes). Everything on it is keyboard-reachable; the **Target** picker and the **⋮** (More actions)
+menu sit at the top right, beside the title, and the controls below them are, left to right:
 
 | Control | What it does |
 |---|---|
-| **Scope** box | Type to search every suite and test at once; terms match in any order, and each row says whether it is a suite or a test. Pick a row (click, or ArrowUp/ArrowDown then Enter; Escape closes the list) to stage it as the scope for the next run. Blank, or text naming no suite or test, means run everything. |
-| **All tests** | Clears the scope without running, then moves focus to Run. Disabled when there is nothing to clear. |
 | **Target** | Switches the page between the browser and worker targets. It is a navigation to the other target's page, not a CLI restart, and the current scope travels with it. |
-| **Failed only** | Hides passing results. A test that is running stays visible until it passes; a suite stays visible while anything inside it does. |
-| **Auto-reload** | On by default. The page asks the server whether the current target's test modules have changed on disk and, when they have, reloads the test frame and re-runs with the current scope. Turn it off to run on demand only; it is a per-page setting, not saved. (`--watch` has no effect on these launches -- this is what replaces it.) |
-| **Run** | Runs the staged scope. The status line reports progress and the assertion count updates live. |
-| **…** (More actions) | A menu: **Reload Tests** discards and reloads the test frame, then re-runs; **Clear Results**; **Clear Logs**; **Finish & Stop Server** sends the last run's result back to the CLI, which prints its report, exits with that run's exit code and stops the server (the page then says it can be closed). Finish is disabled until a run has produced a result. Keyboard: ArrowUp/ArrowDown move and wrap, Home/End jump to the ends, Escape closes and returns focus to the button, and the whole menu is one tab stop. |
+| **⋮** (More actions) | A menu: **Reload Tests** discards and reloads the test frame, then re-runs; **Auto-reload**, ticked while it is on (by default): the page asks the server whether the current target's test modules have changed on disk and, when they have, reloads the test frame and re-runs with the current scope -- untick it to run on demand only; it is a per-page setting, not saved (`--watch` has no effect on these launches -- this is what replaces it); **Clear Logs**; **Appearance…** opens the panel for the theme, color-blind safe colors and zoom (see [Themes and accessibility](#themes-and-accessibility)); **Server Files** and **Help** open, each in a new tab so the page and its results stay as they are, the listing of the files under the server root and the server's [help page](#the-servers-help-page); **Finish & Stop Server** sends the last run's result back to the CLI, which prints its report, exits with that run's exit code and stops the server (the page then says it can be closed, and neither runs, reloads, opens the server's pages nor asks the server anything more). Finish is disabled while a run is going, and until one has produced a result. Keyboard: ArrowUp/ArrowDown move and wrap, Home/End jump to the ends, Enter or Space chooses, Escape closes and returns focus to the button, and the whole menu is one tab stop. |
+| **Scope** box | Type to search every suite and test at once; terms match in any order, and each row says whether it is a suite or a test. Pick a row (click, or ArrowUp/ArrowDown then Enter; Escape closes the list) to stage it as the scope for the next run. Blank, or text naming no suite or test, means run everything. |
+| **✕** (Clear scope) | At the end of the Scope box while there is a scope: clears it without running, then moves focus to Run. |
+| **Failed only** | Hides passing and skipped results, and says above the results how many it is hiding. A test that is running stays visible until it passes; a suite stays visible while anything inside it does. The failed count in the run summary turns it on and off too. |
+| **Run** | Runs the staged scope. The status line reports progress, the run summary beside it counts the passed, failed and skipped tests as they finish (and adds the run's duration once it ends), and the assertion count updates live. While a run is going the button is **Stop**, which ends the run on either target: each suite and test it has yet to start is skipped -- it never ran, so it is not a failure -- while the after hooks of what had started still run. Once a run is over it reads **Run Again**, and the status line says the run's totals. Tests that cannot be loaded at all -- a module that throws as it loads -- are reported there too, with the error in the Runner Log. The icon at the end of the status line clears the results. |
 
-Below the controls: the status line and assertion count, the results tree, and a collapsible
-**Runner Log** panel. Every suite and test row in the results has a **run again** control that
-scopes the page to that node and runs it immediately -- the quickest way to iterate on one failing
-test. To get back, use **All tests**.
+When the window is too narrow for a row, its controls fold into the **⋮** menu rather than the row
+wrapping: **Failed only** from the Scope row, and **Target** from the title row. Each comes back as
+the window widens. In the menu they work as they do on the page -- **Failed only** as a ticked
+entry, **Target** as a choice of the two targets.
+
+The Scope row and the status line stay at the top of the window as the results scroll -- except in
+the compact layout of a phone, a small window or a page zoomed past what its window holds, where
+they scroll away with the results rather than take a third of the screen. Below them: the results
+tree and a collapsible **Runner Log** panel, which shows the reporter's output in the colours the
+CLI's terminal shows it in. Each suite says how many of its tests passed, failed and were skipped; a
+failed assertion shows its message with the expected and actual values it compared, and the rest of
+its description folded under **Details**. Every suite and test row in the results has a **run
+again** control that scopes the page to that node and runs it immediately -- the quickest way to
+iterate on one failing test. To get back, use the **✕** in the Scope box.
 
 The scope lives in the URL hash (`#suite=<id>&test=<id>`, as short hashed ids rather than the
 titles), so a scoped page can be bookmarked, shared, or simply reloaded, and the scope is restored
 once the page has discovered the suite. The hash is replaced in place rather than pushed, so
 picking scopes does not fill the browser's history.
+
+#### Themes and accessibility
+
+The page works from the keyboard alone and with a screen reader. **Tab** moves through everything
+in the order it appears -- the first stop is a **Skip to the results** link -- and results rows open
+and close with **Enter** or **Space**. Every icon button is named; the Scope box announces each
+suggestion as the arrow keys highlight it; the status line announces each change; and an
+assertion is announced as passed or failed, not by its ✓ or ✗.
+
+How the page looks is three settings, in the **Appearance** panel that **⋮** › **Appearance…**
+opens. The panel is a small dialog rather than more menu entries, so that the theme can be a box
+you search: it opens with focus on the theme, Tab moves through the rest, and Escape closes it,
+putting focus back on the **⋮** button. A click outside it, or Tab past its end, closes it too,
+leaving focus where it went.
+
+| Setting | Choices | `--browser-theme` words |
+|---|---|---|
+| **Theme** | A searchable box: type any part of a theme's name, in any order, or press ArrowDown to list them all, then pick one with Enter or a click. **System** follows the operating system's light or dark setting; **Light**; **Dark**; **Low light** is dark and dimmer, with lower contrast and warmer colors, for a dark room. | `system`, `light`, `dark`, `dim` |
+| **Color-blind safe** | A checkbox: shows passed and failed in blue and orange -- the Okabe-Ito pair, which red-green and blue-yellow color blindness tell apart -- in place of green and red: in the results, the run summary and the log. Works with every theme. (With no color vision at all the two look alike: the ✓ and ✗, and the words, say which is which.) | `colorblind` (on), `standard` (off) |
+| **Zoom** | **−** and **+** step through 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250 and 300%, and **Reset** goes back to the run's zoom. It scales the page's own controls, results and log, and nothing else: it is not the browser's zoom, and never scales a test's own frame or content. A page zoomed past what the window holds takes its narrow layout, as a smaller window would. A browser without CSS zoom (Firefox before 126) shows the page at 100% and offers no Zoom. | Any whole percentage from `50%` to `300%`, eg. `125%` (or `125`, where a shell or a batch file would take the `%`) |
+
+`--browser-theme` (or `browserTheme` in a config file) sets how the page opens -- eg. `tripwire
+--target browser --manual-browser --browser-theme dim,colorblind,125%` -- naming any of the three
+settings it wants to change. Two different words for the same setting are an error. A config file
+nearer the project replaces only the settings it names, and so does `--browser-theme` over them all,
+so `browserTheme: "colorblind"` in your home directory's `.tripwirerc` holds for every project while
+each sets its own zoom.
+
+A choice made in the panel is kept for the project by the runner's server -- in
+`node_modules/.cache/tripwire`, or a temp folder when there is none -- never in the browser's
+storage, which the tests in the page share. The next run's page opens in it, in any browser, as
+long as the run's own value for that setting is still the one it was chosen over: change
+`--browser-theme` or `browserTheme` and the run's value wins again. Choosing what the run sets
+forgets the choice.
+
+A choice is not kept -- the page shows it until it is reloaded -- where there is no cache directory
+to keep it in (a project without `node_modules`, run as a Windows service, whose temp folder is the
+machine's). See
+[Appearance choices are not kept](runner-troubleshooting.md#appearance-choices-are-not-kept).
+
+The server answers only a request sent to one of this machine's own names: loopback (`localhost`,
+and any name ending `.localhost`), an IP address, `--bind-address`, its host name in full and short,
+and that short name with a local network's suffix (`.local`, `.lan`, `.home`, `.home.arpa`,
+`.internal`, `.localdomain`) or in a DNS domain the machine is in. A request to any other name could
+come from another site's page that has pointed its own name at this machine (DNS rebinding), which
+could otherwise read every file the server serves, so a page reached by one does not load, and the
+runner prints the name to allow. A POST -- a run's result and log lines, and a choice -- must also be
+JSON, which another site's page cannot send without the browser first asking the server (it never
+agrees), and one that says which page sent it must come from a page the server served. A page
+reached through a tunnel, a port forwarder or a
+container's service name is reached by a name the server cannot know: name it with `--allowed-host`
+(eg. `--allowed-host tests`, or `--allowed-host .app.github.dev` for every name in that domain). See
+[A page reached by another name is refused](runner-troubleshooting.md#a-page-reached-by-another-name-is-refused).
 
 ## CLI Reference
 
@@ -98,10 +166,11 @@ tripwire [options] <glob...>
 Every option below can also be set as a default in a `.tripwirerc` config file -- see
 [Config Files](#config-files-tripwirerc). For a single-valued setting, an explicit CLI flag
 replaces whatever the config file set. For a **list-valued** setting -- the positional globs and
-`--spec`, `--ignore`, `--grep`/`--fgrep`, `--file`/`--require`, `--coverage-reporter` and
-`--coverage-src` -- a CLI value is **appended** to the config file's list rather than replacing
-it. The one exception is `--reporter`, which replaces the config file's `reporters` list (see
-[Reporters](#reporters) for why).
+`--spec`, `--ignore`, `--grep`/`--fgrep`, `--file`/`--require`, `--coverage-reporter`,
+`--coverage-src` and `--allowed-host` -- a CLI value is **appended** to the config file's list rather than replacing
+it. The exceptions are `--reporter`, which replaces the config file's `reporters` list (see
+[Reporters](#reporters) for why), and `--browser-theme`, which replaces only the parts of the
+config file's `browserTheme` it names.
 
 Every value-taking long flag also accepts the `--flag=value` spelling (`--timeout=5000`). A bare
 `--` ends option parsing: everything after it is taken as a file glob, even when it starts with
@@ -116,6 +185,7 @@ argument before a `--`, prints the help text and exits 0.
 | `--target <node\|browser\|worker>`, `--env` | Runtime target. Default: `node`. |
 | `--browser-launch <mode[:style]>` | Browser launch mode + optional style for `browser`/`worker` targets. See [Test Targets](#test-targets). |
 | `--browser-style <classic\|slate>` | Browser UI style for interactive sessions. Default: `classic`. |
+| `--browser-theme <list>` | How the interactive page opens: a comma separated list of a color scheme (`system`, `light`, `dark`, or `dim` for low light), a color vision setting (`standard`, `colorblind`) and a zoom, as a whole percentage from `50%` to `300%` (the `%` may be left off), eg. `dim,colorblind,125%`. Replaces only the parts of the config file's `browserTheme` it names. See [Themes and accessibility](#themes-and-accessibility). |
 | `--open-browser` | Alias for `--browser-launch open`. |
 | `--manual-browser` | Alias for `--browser-launch manual`. |
 | `--ux-provider <module>` | Custom browser UX provider module, overriding the built-in one. |
@@ -166,17 +236,23 @@ phase and lands within noise of the transpile-only total on every target.
 #### Compile caching
 
 Running the same tests again over an unchanged tree does not compile or type-check anything a second
-time. On this repo's own suite that is the difference between 8.7 s and 4.5 s: the TypeScript work
-falls from ~4.7 s to ~0.5 s, and what remains is the tests themselves.
+time. On this repo's own suite that is the difference between 9.3 s and 5.2 s: the TypeScript work
+falls from ~4.7 s to ~0.6 s, and what remains is the tests themselves (the measured runs are in
+[performance.md](performance.md)).
 
 Caching, and the three flags below, apply to the **node target only**. The browser and worker
-targets compile their module graph afresh on every run and never read or write the cache.
+targets compile their module graph afresh on every run and never read or write the compile cache;
+the one file they keep in its directory is the interactive page's Appearance choices
+(`ui-settings.json`, see [Themes and accessibility](#themes-and-accessibility)).
 
-Everything kept between runs lives in `node_modules/.cache/tripwire` (or a per-project temp directory
-when there is no `node_modules`). Nothing is ever written into the project tree, so none of it can be
-committed or published by accident, and deleting the directory is always safe -- the next run simply
-rebuilds it. It also does not grow without bound: an edit orphans the previous run's whole emit set,
-so entries that nothing has read for a week are removed, by a sweep that runs at most once a day.
+Everything kept between runs lives in `node_modules/.cache/tripwire` (or a per-project temp
+directory when there is no `node_modules`, made for the user alone -- on a system where users share
+the temp folder, one another user made first is not used, and a Windows service, whose temp folder is
+the machine's, keeps no cache there at all). Nothing is ever written into the project tree, so none
+of it can be committed or published by accident, and deleting the directory is always safe -- the
+next run simply rebuilds it. It also does not grow without bound: an edit orphans the
+previous run's whole emit set, so entries that nothing has read for a week are removed, by a sweep
+that runs at most once a day.
 
 **`--emit-cache` (on by default)** records the identity of the whole program: every source file it
 used, the roots it was built from, the compiler version, its options, and the lock files that decide
@@ -398,6 +474,7 @@ Only exact directory names count, so a `build-es5/` or `dist-esm/` is never skip
 |---|---|
 | `--server-root <path>` | Root folder the server's filesystem fallback serves directly at its root (eg. `/README.md` → `<path>/README.md`) for any request that doesn't match a registered action or served asset -- there is no dedicated `/fs/...` prefix. Default: cwd. |
 | `--bind-address <address>` | Network interface the server binds to, and the host every URL handed to a browser/worker/puppeteer instance is built from. Default: `127.0.0.1` (loopback only -- not reachable from the network). Use `0.0.0.0` to bind every interface, or name one interface's address, when the browser is not on the same host as the runner (a container, a VM, a device pointed at `--browser-launch manual`). A wildcard bind is not something a client can connect *to*, so the reported URL falls back to loopback and the addresses that **are** reachable are logged alongside it. See the note below. |
+| `--allowed-host <name>` | Another host name the interactive page may be reached by: a tunnel's or port forwarder's public name, or a container's service name (`tests`, `box.example.com`). A leading dot allows a domain and every name in it: `.app.github.dev` (never a top-level domain alone, such as `.com`, nor a public suffix such as `.co.uk`). Repeatable, and comma separated; appended to the config file's `allowedHosts`. The server answers a request only when it was sent to one of this machine's own names (loopback, an IP address, `--bind-address`, its host name, that name with a local network's suffix such as `.local`, and that name in a domain the machine is in) or to one of these; a page reached by any other name does not load, and the runner prints the name to allow. It allows a name; it does not bind or expose anything. |
 | `--no-server` | Disable the embedded HTTP server. Only meaningful for the `node` target (an optional shared background API server available to tests); rejected outright for `browser`/`worker` with `puppeteer`/`manual` launches (which need the server unconditionally), and silently ignored (with a warning) for `--browser-launch open`. |
 | `--server` | Force-enable the embedded server (overrides a config file's `noServer: true`). |
 | `--bundle` / `--no-bundle` | Serve the browser/worker module graph as one concatenated bundle (default) vs. one network request per module. |
@@ -408,6 +485,17 @@ Only exact directory names count, so a `build-es5/` or `dist-esm/` is never skip
 > makes all of that readable by anything that can reach that address, so treat it as you would
 > any other development server: use it on a network you trust, and prefer naming one interface
 > over `0.0.0.0` when you can.
+
+#### The server's help page
+
+The server describes itself at `/__tripwire__/help`: its pages, how it serves the files under the
+server root, its APIs and testing endpoints, the headers it sends, what keeps it to this machine,
+and the options above that change it. The interactive page's **⋮** menu opens it (**Help**), and the
+server root's listing links to it, as it does to the runner pages. It is drawn in the page's style
+and theme, from Markdown the runner ships
+([`server-help.md`](https://github.com/nevware21/tripwire/blob/main/internal/runner/src/ux/browser/resources/help/server-help.md)), and a test
+fails if an API or page the server has is missing from it, or it names an option the CLI does not
+take.
 
 ### Misc
 
@@ -490,10 +578,12 @@ combines with the file depends on the kind of setting:
 - **Single-valued** settings (`timeout`, `target`, `typeCheck`, ...): the CLI flag replaces the
   config value.
 - **List-valued** settings (`spec`, `ignore`, `grep`, `require`, `coverageReporters`,
-  `coverageSrc`): the CLI value is **appended** to the config file's list. There is no CLI way
+  `coverageSrc`, `allowedHosts`): the CLI value is **appended** to the config file's list. There is no CLI way
   to drop an entry a config file added.
-- `reporters`/`reporter` is the exception: a CLI `--reporter` *replaces* the file's list rather
+- `reporters`/`reporter` is an exception: a CLI `--reporter` *replaces* the file's list rather
   than appending to it (see [Reporters](#reporters) below for why).
+- `browserTheme` is the other: `--browser-theme` replaces only the parts it names (the color
+  scheme, the color vision setting, the zoom) and keeps the file's other parts.
 
 ### Search order
 
@@ -501,9 +591,12 @@ Config files are collected from the user's home directory first, then from every
 the walk from the **filesystem root** down to the current working directory (the walk does not
 stop at a repository root). They are merged in that order, so a file closer to `cwd` wins over
 one higher up the tree, and both win over the home-directory file. For most keys "wins" means
-*replaces*; the four list-valued keys `grep`, `ignore`, `spec` and `require` are instead
+*replaces*; the five list-valued keys `grep`, `ignore`, `spec`, `require` and `allowedHosts` are instead
 **concatenated** across every level, so a root file's `ignore` patterns stay in force in every
-package beneath it. A monorepo can therefore set shared defaults in a root `.tripwirerc` that
+package beneath it, and `browserTheme` is merged part by part, a nearer file replacing only the
+parts it names. One of those lists, a `browserStyle` or a `browserTheme` that a nearer file leaves unset --
+`null` or `""`, or `undefined` from a JavaScript config's unset environment variable -- keeps the
+farther files' value. A monorepo can therefore set shared defaults in a root `.tripwirerc` that
 every package inherits, while still letting an individual package override single-valued
 settings -- or add to the list-valued ones -- with its own file.
 
@@ -554,7 +647,8 @@ All fields are optional; every default matches the CLI defaults documented above
 |---|---|---|
 | `target` | `"node" \| "browser" \| "worker"` | Default runtime target. |
 | `browserLaunch` | `"puppeteer" \| "open" \| "manual"` | Default browser launch mode. |
-| `browserStyle` | `"classic" \| "slate"` | Default browser UI style. |
+| `browserStyle` | `"classic" \| "slate"` | Default browser UI style, in any case. Left unset (`undefined`, `null` or `""`), a farther config file's -- or `classic` -- holds; any other value fails the run, naming the config file it is in. |
+| `browserTheme` | `string \| string[] \| IBrowserUiTheme` | How the interactive page opens, in the words `--browser-theme` takes: `"dim,colorblind,125%"` or `["dim", "colorblind", "125%"]`, or from a JavaScript config `{ scheme: "dim", vision: "colorblind", zoom: 125 }`. A nearer config file replaces only the parts it names, and one that leaves it unset (`undefined`, `null` or `""`) keeps the farther one's. An entry of a list left unset is no value. An unknown word, a zoom outside 50% to 300%, two different words for the same part, a part or list entry that is not a string (a zoom may be a number), or an object that is not a plain one, is an error, naming the config file it is in. |
 | `uxProvider` | `string` | Browser UX provider module name. |
 | `project` | `string` | Path to the TypeScript project file. |
 | `tsconfig` | `string \| object` | As a string: an alternate way to set `project` from config (still loses to an explicit CLI `--project`). As an object: compiler-option overrides layered on top of whichever project loads, applied even when `project` came from the CLI. |
@@ -587,6 +681,7 @@ All fields are optional; every default matches the CLI defaults documented above
 | `watch` | `boolean` | Re-run automatically on file change until interrupted. See CLI table. |
 | `serverRoot` | `string` | Root folder the server's filesystem fallback serves directly at its root (no `/fs/...` prefix). See CLI table. |
 | `bindAddress` | `string` | Interface the server binds to and the host its URLs are built from. Default: `127.0.0.1`. See CLI table. |
+| `allowedHosts` | `string \| string[]` | Other host names the interactive page may be reached by (see `--allowed-host`). Config files nearer the project add to the list, and CLI `--allowed-host` values are appended; one name alone may be given as a string. An entry that is neither a host name nor `.` and a domain, or that is a top-level domain alone or a public suffix (`.co.uk`), fails the run, naming the config file it is in; an unset or blank entry in a list is skipped. |
 | `noServer` | `boolean` | Disable the embedded server (node target; see CLI table). |
 | `spec` | `string[]` | Glob patterns for test files (equivalent to positional CLI args). CLI globs and `--spec` patterns are appended. |
 | `require` | `string[]` | Modules/files to preload before tests. CLI `--require`/`--file` values are appended. On the `node` target entries may be module names or paths; for `browser`/`worker` they must be file paths (a bare module name fails the run). |

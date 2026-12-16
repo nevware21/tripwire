@@ -91,21 +91,67 @@
     rather than a scope that would run nothing. The scope is still mirrored into the URL hash, so
     a scoped run stays bookmarkable and survives a reload.
   - **One row of controls**, with everything that is not "what do I run" and "run it" moved into
-    an actions menu behind a "..." button: Reload Tests, Clear Results, Clear Logs and, last,
-    Finish & Stop Server. The menu follows the WAI-ARIA menu button pattern -- arrow keys move
-    and wrap, Home/End jump to the ends, Escape closes and returns focus to the button, and the
-    whole menu is a single tab stop. "Finish & Stop Server" is `aria-disabled` rather than
-    natively disabled while there is no result to send, so it keeps its place in the key order
-    instead of vanishing for keyboard users.
+    an actions menu behind a ⋮ (More actions) button: Reload Tests, Auto-reload, Clear Logs,
+    Appearance, the Server Files and Help pages (each opened in a new tab) and, last, Finish & Stop
+    Server; Clear Results is the icon at the end of the status line. The menu follows the WAI-ARIA
+    menu button pattern -- arrow keys move and wrap, Home/End jump to the ends, Enter or Space
+    chooses, Escape closes and returns focus to the button, and the whole menu is a single tab stop.
+    "Finish & Stop Server" is `aria-disabled` rather than natively disabled while there is no result
+    to send, so it keeps its place in the key order instead of vanishing for keyboard users.
   - **A Target picker** switches the page between the browser and worker targets and back. Both
     are served by the same session whatever `--target` named on the command line, so switching is
     a page navigation rather than a CLI restart -- and the current scope rides along in the URL
     hash, so it is the same suite or test that runs on the other side.
-  - **An "All tests" reset** beside the Scope box clears the scope in one click, and is disabled
+  - **A Clear scope button** (✕) in the Scope box clears the scope in one click, and is hidden
     when there is nothing to clear -- so the controls also say at a glance whether the run is
     scoped to something. Clicking a result's "run again" button previously left the box holding a
     title with no visible way back to running everything short of selecting the text and deleting
     it. It clears without starting a run, the same as every other way of changing the scope.
+  - **Stop and Run Again.** While a run is going, Run reads Stop, which ends the run on either
+    target: each suite and test it has yet to start is skipped -- it never ran, so it is not a
+    failure -- while the after hooks of what had started still run. Once the run is over the button
+    reads Run Again, and the status line says the run's totals.
+  - **An Appearance panel**, from the ⋮ menu: a theme box you search (System, Light, Dark and Low
+    light), color-blind safe colors (blue and orange in place of green and red, which red-green and
+    blue-yellow color blindness tell apart) and a zoom from 50% to 300% that scales the page's own
+    controls, results and log -- never the browser's zoom or a test's own content. Every theme
+    meets WCAG AA contrast, and Windows High Contrast keeps what color alone showed. A choice is
+    kept for the project by the runner, in its cache directory -- never in the browser's storage,
+    which the tests share -- and applies while the run's own setting is the one it was made over.
+    **`--browser-theme dim,colorblind,125%`**, or a config file's **`browserTheme`** (merged part
+    by part from the home folder down), sets them for a run. The choice is written through the
+    page's `api/ui-settings` to `node_modules/.cache/tripwire/ui-settings.json`, or a per-user temp
+    folder when there is no `node_modules` -- the one file the browser and worker targets keep
+    there. Where neither can be had (without `node_modules`, a Windows service, whose temp folder is
+    the machine's) or the file cannot be read or written, the page shows the choice until it is
+    reloaded and the server answers 503 saying why. Printed, the page is at 100% with its log and
+    any open assertion details whole rather than clipped to their panes; a browser without CSS zoom
+    (Firefox before 126) shows the page at 100% and offers no Zoom. See
+    [Appearance choices are not kept](./docs/runner-troubleshooting.md#appearance-choices-are-not-kept).
+  - **A page that fits its window.** The controls and status line stay at the top while the
+    results scroll under them; on a narrow window, or one zoomed past what it holds, Failed only
+    and Target fold into the ⋮ menu and the controls scroll away with the page instead.
+  - **The server describes itself**, at `/__tripwire__/help`: its pages, how it serves the files
+    under the server root, its APIs, the headers it sends, what keeps it to this machine and the
+    options that change it -- drawn in the page's style and theme from Markdown the runner ships,
+    and checked by a test against the APIs the server has and the flags the CLI takes. The ⋮ menu
+    opens it (**Help**) and the server root's listing (**Server Files**), each in a new tab so the
+    page and its results stay as they are; the root listing links to it too. See
+    [The server's help page](./docs/test-runner.md#the-servers-help-page).
+  - **Expected and actual values read as code.** A failed assertion's values on the page now show
+    a class's name, a `Map`, `Set`, typed array or `ArrayBuffer` with its size and entries, an
+    `Error` as `Name: message`, `-0`, a bigint's `n`, an array's holes as `<empty>` and a boxed
+    primitive as `[Number: 5]`, whichever window or worker made them; a huge value costs a page of
+    text rather than a copy of itself, and a part that cannot be read shows its class in brackets
+    while the rest is still written.
+  - **`browserStyle`, `browserTheme` and `allowedHosts` in a config file are checked**, and a value
+    the run cannot use fails it naming the file it is in -- configs are merged from the home folder
+    and every folder up to the project's. `browserStyle` used to reach the page unchecked. A
+    JavaScript config may give `browserTheme` as `{ scheme: "dim", vision: "colorblind", zoom: 125 }`,
+    and a zoom's `%` may be left off everywhere (`--browser-theme 125`, where a batch file would eat
+    it). A setting left unset -- `null`, `""`, or `undefined` from an unset environment variable --
+    keeps the farther config file's value rather than replacing it, a blank entry in a list is
+    skipped, and one name alone may stand for a list.
   - **The live results view no longer changes the result.** Every test status change re-applied
     the "Failed only" filter to every node in the tree, and every node added read the results
     list's scroll position, forcing a synchronous layout. Both are quadratic in the number of
@@ -140,7 +186,7 @@
     tests reached and reported a higher percentage than the truth.
   - **A compile cache**, on by default, so running the same tests again over an unchanged tree
     compiles and type-checks nothing a second time -- on this repo's own suite the difference between
-    8.7 s and 4.5 s. `--emit-cache` / `emitCache` records the identity of the whole program (every
+    9.3 s and 5.2 s. `--emit-cache` / `emitCache` records the identity of the whole program (every
     source file it used, its roots, the compiler version and options, and the lock files that decide
     how imports resolve) under `node_modules/.cache/tripwire`, never inside the project tree; while
     all of that is unchanged the previous run's output is reused and a clean type-check is not
@@ -175,6 +221,10 @@
     takes a new `ICompileHookOptions` argument carrying the matched files and the cache, scope,
     isolated-transpile and incremental settings above, so a custom compile provider sees the same
     inputs the built-in TypeScript provider does.
+  - **`IRunnerUxProvider`** (a `--ux-provider` module) gains the project's Appearance choices as a
+    fourth argument to `createBrowserRunnerHtml`, the theme to draw a listing in as a fifth to
+    `createFsDirListingHtml`, and an optional `createHelpHtml(style, theme)`; a provider without one
+    has no help page, and the root listing no link to it.
   - **Configuration files** are discovered and merged, so the flags above can be set once per
     project rather than repeated on every invocation.
   - **`--bind-address <address>`** chooses the interface the dev server binds to, and the host
@@ -183,11 +233,59 @@
     browser is not on the same host as the runner (a container, a VM, a device pointed at
     `--browser-launch manual`); a wildcard bind logs the addresses that are actually reachable,
     since a wildcard is not something a client can connect *to*.
+  - **The server answers only to this machine's own names, and `--allowed-host <name>` adds
+    another.** Every request that names a host must be sent to loopback, an IP address,
+    `--bind-address`, the machine's host name (in full, short, with a local network's suffix such as
+    `.local`, or in a DNS domain the machine is in) or a name the run allows; any other is refused
+    with 403, and the runner prints the name to allow, once per name and for at most five of them.
+    The name a request is sent to is what tells another site's page that has pointed its own name
+    at this machine (DNS rebinding) from the runner's own: to the browser that page is the server's
+    origin, and it could otherwise read every file under the server root and post results of its
+    own. A page reached through a tunnel, a port forwarder or a container's service name is reached
+    by a name the server cannot know: `--allowed-host tests`, or `--allowed-host .app.github.dev` for
+    a domain and every name in it (never a top-level domain alone or a public suffix such as
+    `.co.uk`), repeatable and comma separated, or `allowedHosts` in a config file, which each config
+    level and the flag add to. The node target's background server is held to the same check. See
+    [the server's help page](./docs/test-runner.md#the-servers-help-page) and
+    [A page reached by another name is refused](./docs/runner-troubleshooting.md#a-page-reached-by-another-name-is-refused).
+    A POST -- a run's result, its log lines, an Appearance choice -- must also be JSON, which
+    another site's page cannot send without the browser first asking this server (it never agrees),
+    and one that names the page it came from must come from a page this server served (415 and 403
+    otherwise). A result or a batch of log lines is kept only up to 512 MB, close to the longest
+    string node can hold: past that the run ends with `the run's result was not kept: it is longer
+    than 512 MB`, which the page repeats, and a log batch that long is replaced by one line saying
+    so. See
+    [A run's result or log lines were not kept](./docs/runner-troubleshooting.md#a-runs-result-or-log-lines-were-not-kept).
   - `--fail-on-hook` fails the run when a lifecycle hook throws or times out. Hook failures are
     recorded on the run summary and reported either way -- previously a failing `before`/`after`
     hook could leave no trace in the pass/fail counts at all, since it belongs to no test.
 
 ## Bug Fixes
+
+- **The ES5 builds are ES5 again, and the iife and umd bundles run as the scripts they are.**
+  - Every ES5 build of `@nevware21/tripwire` and `@nevware21/tripwire-chai` -- the `iife` and `umd`
+    bundles and `dist/es5` -- held `@nevware21/chromacon`'s ES6 build, whose `const` an ES5 engine
+    cannot parse: its package.json's `exports` sent the bundler there whatever the build asked for.
+    They now hold its ES5 build, and `npm run package` fails should anything newer than ES5 reach an
+    ES5 build again.
+  - The `*.min.js` bundles were minified as ES modules (uglify-js's default now), which dropped
+    their `"use strict"`, made the umd ones declare two-letter helpers (`e`, `t`) as globals of the
+    page -- which a test's own names could replace -- and turned functions into arrow functions.
+    They are minified as classic scripts again, and without uglify's `unsafe` rewrites, one of which
+    writes `String(x)` as `""+x`, which throws for a Symbol.
+  - `dist/es5/main` and `dist/es6/main`, loaded by a script tag, looked for chromacon at the global
+    `chromacon`; they now find it at `nevware21.chromacon`, where its own umd bundle puts it.
+  - `@nevware21/tripwire-chai`'s `iife` and `umd` bundles and its `dist/*` entries no longer carry a
+    copy of `@nevware21/tripwire`: core is a runtime dependency, loaded beside the shim. As a script,
+    `tripwire.js` (or `.min.js`) comes first and the shim reads it from the `nevware21.tripwire`
+    global -- on its own it fails at first use; with a bundler or in node nothing changes. The
+    `dist/*/main` and `dist/*/mod` entries also leave `ts-utils` and `ts-async` to be loaded beside
+    them, where the bundles still hold those two. Each shim release pins the exact core release it
+    was built against. See [the shim's README](./shim/chai/README.md#browser-support).
+  - The runner's own bundles -- the `tripwire` CLI, `runner-client.js` and `runner-worker.js` --
+    were minified the same way, running sloppy with their `"use strict"` gone, where an assignment
+    to an undeclared name makes a global in the tests' page. They are minified as the classic script
+    and CommonJS module they are.
 
 - **`--type-check` now reports type errors on the `browser` and `worker` targets.** It only ever
   reported them on `--target node`. The other two printed
@@ -221,6 +319,48 @@
   under the real one. Queued assertions now count.
 - **The Scope box reports whether its list is open.** It is a combobox, but `aria-expanded` was a
   static `"false"`; it now follows the list.
+- **Finish & Stop Server leaves a page that cannot ask a stopped server for anything.** Run, Reload
+  Tests, Target, every result's run-again button and the menu's links to the server's pages are
+  disabled once the result is sent, and Auto-reload stops polling; before, each still tried, and
+  failed against a server that was gone. A result the CLI refuses leaves the page able to try again,
+  saying why.
+- **A test module that throws as it loads fails the run instead of hanging it.** The frame and the
+  worker reported the error before the page was listening for one, so the page said nothing and a
+  headless run waited for a result that never came. The error is now in the Runner Log, the status
+  line says the tests could not be loaded, and a puppeteer run reports it to the CLI as the run's
+  failure.
+- **Reload Tests during a run no longer lets the old run report into the new one.** A run cut short
+  by a reload -- or a worker still discovering tests for the previous load -- kept going and wrote
+  its results, status and "Run complete" over the run that replaced it. The replaced run now ends
+  quietly, its worker is terminated, and only the current frame is heard. Stop now reaches the
+  worker target too; it only ever posted to the frame.
+- **The interactive page is steadier from the keyboard and a screen reader.** Focus lands in the
+  page itself, so the arrow and Page keys scroll the results before anything has been clicked and
+  after Clear Results takes away the button that held it; a row focus moves to stays clear of the
+  pinned toolbar; the Appearance panel closes when Tab leaves it and no longer closes on a click that
+  began inside it; the Scope and theme lists close when focus leaves their box and leave an IME's
+  Enter to the IME; Space chooses a menu entry that is a link; and the run summary's counts are
+  updated in place, so a press on the failed count never lands on a button that was just replaced.
+- **A suite called `__proto__`, `constructor` or `toString`, or a title holding ` > ` or ` :: `, no
+  longer confuses the interactive page.** The results tree keyed its maps by title, so such a suite
+  was "already there" (a prototype's own property), wrote its counts onto `Object.prototype`, or was
+  read as a nested suite. Keys are now escaped and the maps have no prototype.
+- The Runner Log draws an escape sequence that never completes as text, without its stray ESC, and
+  builds only the newest lines it can show, rather than every queued one before discarding them.
+- **The dev server serves what was asked for.** A request for `/constructor` or `/toString` found
+  `Object`'s own property in place of a handler and hung; `/Tests/a.js` was served as `/tests/a.js`
+  (the first folder was lower-cased for the lookup and kept that way); and a file name holding `<`,
+  `#` or `%` broke the directory listing or linked to the wrong file. Each now behaves, and a
+  non-GET to a runner page is a 404 like any other.
+- **The compile cache's temp directory is the user's alone.** With no `node_modules` to write into,
+  the cache went to a temp folder under a name anyone could work out, so on a shared `/tmp` another
+  user could create it first and write the JavaScript a later run executes. It is now made for the
+  user alone and refused when it is not theirs, and a Windows service -- whose temp folder is the
+  machine's -- keeps no cache there at all.
+- **A test that replaces `setTimeout` no longer stalls the runner.** On node and in the browser
+  target's page the tests share the runner's globals, so fake timers (or a stub never put back) took
+  over the runner's own debounces and log flush -- an Auto-reload that never fired, log lines never
+  sent. The runner keeps the timers it loaded with and schedules only through them.
 - **The expression adapter no longer calls an explicitly-called custom function twice.**
   `createExprAdapter("myFunc({0})")` invoked `myFunc` with the parsed arguments, and then -- because
   a function that returns `this.that` hands back its own callable wrapper -- invoked the result again
@@ -381,9 +521,23 @@
 
 - **The interactive page is documented**, in
   [`docs/test-runner.md`](./docs/test-runner.md#the-interactive-page): every control (Scope box,
-  All tests, Target, Failed only, Auto-reload, Run, the actions menu and what Finish & Stop Server
-  does), the per-row run-again control, the URL-hash scope and the keyboard behaviour; the Karma
-  guide maps the controls onto `fit`/`fdescribe`, `autoWatch` and `singleRun`.
+  Clear scope, Target, Failed only, Auto-reload, Run and Stop, the actions menu, the Appearance
+  panel, the Server Files and Help pages and what Finish & Stop Server does), the per-row run-again
+  control, the URL-hash scope and the keyboard behaviour; the Karma guide maps the controls onto
+  `fit`/`fdescribe`, `autoWatch` and `singleRun`. The same guide now says which browsers the page
+  is built for (Chrome and Edge 88, Firefox 78 and Safari 14 or later; the tests have only their own
+  browser's limits) and documents the server's help page.
+- **The troubleshooting guide covers the server and the page's settings**: an invalid
+  `browserTheme`, `browserStyle` or `allowedHosts` value, a page refused by the name it was reached
+  by, a result or log batch over 512 MB, and Appearance choices that are not kept -- each with the
+  error text verbatim.
+- **The tour and the comparison say what browser coverage needs**: a puppeteer launch, and
+  `istanbul-lib-instrument` and `nyc` in the project; the node figures are tripwire's repeat run,
+  compile cache warm. The tour's images are made in an empty home folder, so no `.tripwirerc` of
+  the maker's reaches them.
+- **[`docs/tour.md`](./docs/tour.md)**, a tour of tripwire on its own suite: one test file on
+  node, the same file on all three targets, the whole suite, coverage, and the interactive page,
+  in terminal captures and screenshots that `npm run docs-tour-images` makes from real runs.
 - **[`docs/why-tripwire.md`](./docs/why-tripwire.md)** answers the question the READMEs used to
   bury: what is automatic across the node, browser and worker targets, what is fast without asking,
   how the runner compares with Mocha + ts-node, Karma, Jest and Vitest, and -- in plain terms --
@@ -427,6 +581,17 @@
 
 ## Internal & Tooling
 
+- **Newer minimum versions of `@nevware21/ts-utils` and `@nevware21/ts-async`.** `@nevware21/tripwire`
+  and `@nevware21/tripwire-chai` now need `ts-utils` 0.20.1 or newer (it was 0.12.6 in 0.1.8) and
+  `ts-async` 0.7.0 or newer (it was 0.5.4); the runner moved with them.
+- **`tools/rollupEs5.js` guards the ES5 builds.** Shared by `core`'s and `shim/chai`'s rollup
+  configs: a resolver that takes each dependency's ES5 (`module`) build even where its `exports`
+  names an ES6 one, and a check that parses every ES5 chunk with TypeScript and fails the build on
+  the first ES2015+ construct -- `const`, an arrow, a template string, a named group in a regular
+  expression -- naming it and where it is. `rollup-plugin-minify-es` (built on the deprecated
+  `uglify-es`) is gone from both packages; `uglify-js` minifies every bundle. The helper lives
+  outside every Rush project, so a change to it needs `rush rebuild`, as the Copilot instructions
+  now say.
 - **The interactive page has tests.** A puppeteer-driven suite (`internal/runner/test/src/ux/interactivePage.test.ts`)
   starts a `--browser-launch manual` session against a fixture project and drives the page on both
   the browser and worker targets: Scope picker contents and badges, full and scoped runs, the URL-hash

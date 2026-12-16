@@ -203,9 +203,11 @@ currently accepts **file paths only**: a bare module name fails the run with
 `Browser/worker preload currently supports file paths only`. Write a small `./test/setup.ts` that
 imports the package and pass that path instead.
 
-List-valued flags (`--spec`, `--ignore`, `--grep`/`--fgrep`, `--require`/`--file`) **add to** the
-matching `.tripwirerc` list rather than replacing it; `--reporter` is the exception and replaces
-the file's `reporters`. See [section 5](#5-mocharc--tripwirerc).
+List-valued flags (`--spec`, `--ignore`, `--grep`/`--fgrep`, `--require`/`--file`,
+`--coverage-reporter`, `--coverage-src`, `--allowed-host`) **add to** the
+matching `.tripwirerc` list rather than replacing it; `--reporter` is an exception and replaces
+the file's `reporters`, and `--browser-theme` another, replacing only the parts of `browserTheme`
+it names. See [section 5](#5-mocharc--tripwirerc).
 
 Renamed or replaced:
 
@@ -260,9 +262,10 @@ Tripwire does not read `.mocharc.*`. It looks for `.tripwirerc`, `.tripwirerc.js
 directory from the cwd up to the filesystem root, plus a `~/.tripwirerc`-style file in the home
 directory, and merges them with the file closest to the cwd winning -- so a monorepo can set
 shared defaults once at the root. Where several of those names exist in one directory, the one
-listed last wins. The list-valued fields `spec`, `ignore`, `grep` and `require` are concatenated
-across levels instead of replaced, and the matching CLI flags append to them too; every other
-setting is replaced by a CLI flag, as is `reporters` (`--reporter` replaces rather than adds). See
+listed last wins. The list-valued fields `spec`, `ignore`, `grep`, `require` and `allowedHosts` are
+concatenated across levels instead of replaced, and the matching CLI flags append to them too; every other
+setting is replaced by a CLI flag, as is `reporters` (`--reporter` replaces rather than adds),
+except `browserTheme`, which levels and `--browser-theme` merge part by part. See
 [Config Files](../test-runner.md#config-files-tripwirerc) for the full rules.
 
 **Before** (`.mocharc.json`):
@@ -423,10 +426,12 @@ For automated migrations. Every entry is derived from the tables above.
     "--fgrep": "no config field of its own; config files have only the grep array (regex strings)"
   },
   "configPrecedence": {
-    "listValuedFlagsAppendToConfig": ["--spec", "--ignore", "--grep", "--fgrep", "--require", "--file", "--coverage-reporter", "--coverage-src"],
+    "listValuedFlagsAppendToConfig": ["--spec", "--ignore", "--grep", "--fgrep", "--require", "--file", "--coverage-reporter", "--coverage-src", "--allowed-host"],
     "replacesConfigList": ["--reporter"],
-    "configKeysConcatenatedAcrossDirectories": ["grep", "ignore", "spec", "require"],
-    "otherSettings": "the CLI flag replaces the config value; a config file closer to the cwd replaces one higher up"
+    "replacesOnlyTheConfigPartsItNames": ["--browser-theme"],
+    "configKeysConcatenatedAcrossDirectories": ["grep", "ignore", "spec", "require", "allowedHosts"],
+    "configKeysMergedPartByPartAcrossDirectories": ["browserTheme"],
+    "otherSettings": "the CLI flag replaces the config value; a config file closer to the cwd replaces one higher up, except the keys above"
   },
   "flagsRenamed": {
     "--exclude": "--ignore",

@@ -6,7 +6,7 @@ builds one TypeScript `Program` per run and emits only the files the run actuall
 node target it caches the whole compile between runs so an unchanged tree compiles and type-checks
 nothing; and on the browser and worker targets it launches Chrome before it has even looked for test
 files, so the browser's slow first navigation overlaps the compile. Measured on this repository's own
-suites on 2026-10-18, and recorded in [`results/`](results/index.json) (details and caveats in
+suites on 2026-10-18, and recorded in [`results/`](performance/results/index.json) (details and caveats in
 [Measured](#measured)): on the node target tripwire ran the 2,734-test `core` suite in **6.07 s**
 against **9.13 s** for `ts-mocha`, and the `shim/chai` suite in **1.06 s** against **2.70 s**; on the
 browser target **14.00 s** against **19.42 s** for karma on `core`, and **10.07 s** against
@@ -169,9 +169,9 @@ All numbers in this section were produced on the machine described under [Machin
 2026-10-18 by the repository's own benchmark harness, `internal/benchmark`, and are the two records
 it wrote with `--record` into `docs/performance/results/`:
 
-- [`results/2026-10-18T193006-256efc4.json`](results/2026-10-18T193006-256efc4.json) -- every arm,
+- [`results/2026-10-18T193006-256efc4.json`](performance/results/2026-10-18T193006-256efc4.json) -- every arm,
   uninstrumented (the three per-target tables below)
-- [`results/2026-10-18T193947-256efc4-coverage.json`](results/2026-10-18T193947-256efc4-coverage.json)
+- [`results/2026-10-18T193947-256efc4-coverage.json`](performance/results/2026-10-18T193947-256efc4-coverage.json)
   -- every arm, with `--coverage` ([Measured: with coverage](#measured-with-coverage))
 
 The exception is the compile-cache table, which is the runner's own console output rather than a
@@ -257,7 +257,7 @@ The whole matrix was run a second time with the harness's `--coverage` option, w
 every arm at once so the comparison stays like for like. Same settings otherwise: `--runs=3 --warmup`,
 type-checked, the whole matrix in one invocation started after the uninstrumented one had finished.
 The harness labels these runs "instrumented"; the record is
-[`results/2026-10-18T193947-256efc4-coverage.json`](results/2026-10-18T193947-256efc4-coverage.json).
+[`results/2026-10-18T193947-256efc4-coverage.json`](performance/results/2026-10-18T193947-256efc4-coverage.json).
 How each arm was instrumented, read from the commands and configuration the harness resolved
 (`npm run bench -- --list --coverage` and `internal/benchmark/karma/createConfig.js`):
 
@@ -403,8 +403,8 @@ cache saves on this suite.
 | Browser | Chrome 155.0.8059.79, the build bundled with puppeteer 25.14.0, launched by puppeteer with no executable-path override -- for the tripwire arms directly, and for the karma arms via the harness's karma config, which asks puppeteer for the same executable |
 | TypeScript | 5.2.2 as resolved in `internal/benchmark` |
 | karma / karma-typescript / ts-mocha / mocha / nyc | 6.4.4 / 5.5.4 / 10.1.0 / 11.8.0 / 18.0.0 (karma, its plugins and ts-mocha are pinned; see the harness README) |
-| tripwire | 0.1.8, `core/bin/tripwire.js` as built from `internal/runner` at commit `256efc4` on branch `nev21/testSuite` (working tree dirty) |
-| Records | [`results/2026-10-18T193006-256efc4.json`](results/2026-10-18T193006-256efc4.json) (uninstrumented) and [`results/2026-10-18T193947-256efc4-coverage.json`](results/2026-10-18T193947-256efc4-coverage.json) (with coverage). Every row above is what those records carry in their `machine` and `versions` fields, the CPU core count aside (a record holds the 24 logical processors only) |
+| tripwire | 0.1.8, as the records carry it -- `core/package.json`'s version while 0.2.0 was being developed -- and `core/bin/tripwire.js` as built from `internal/runner` at commit `256efc4` on branch `nev21/testSuite` (working tree dirty) |
+| Records | [`results/2026-10-18T193006-256efc4.json`](performance/results/2026-10-18T193006-256efc4.json) (uninstrumented) and [`results/2026-10-18T193947-256efc4-coverage.json`](performance/results/2026-10-18T193947-256efc4-coverage.json) (with coverage). Every row above is what those records carry in their `machine` and `versions` fields, the CPU core count aside (a record holds the 24 logical processors only) |
 
 ## Reproduce
 

@@ -17,7 +17,7 @@
  * longer need a per-target copy.
  */
 
-import { asString, strLower } from "@nevware21/ts-utils";
+import { arrMap, asString, isUnsafePropKey, strLower, strReplace } from "@nevware21/ts-utils";
 
 /**
  * Identifies the synthetic root suite that `createSuite()`/`getRootSuite()` create, so its
@@ -55,8 +55,34 @@ export function getSuitePartsFromNode(node: any): string[] {
     return parts;
 }
 
+/**
+ * A suite title part as it goes into a key: always a string, and never a name that reaches an
+ * object's prototype (`__proto__`, `constructor` or `prototype`, see ts-utils' isUnsafePropKey).
+ * The keys index the interactive page's maps of suites and tests, so a suite titled "__proto__"
+ * would otherwise write its counts onto Object.prototype. Such a part keeps its name, in brackets:
+ * a key is never shown, so it only has to stay distinct from the others -- which is why a part
+ * already in brackets gets another pair, so "__proto__" and "[__proto__]" are two keys, not one.
+ *
+ * For the same reason the separators a key is joined with never occur in a part: each "\", ">" and
+ * ":" in one has a "\" put before it, so describe("a > b") is not describe("a") > describe("b"), and
+ * a test named "x :: y" is not "y" in a suite named "... :: x".
+ */
+function _sanitizeSuiteKeyPart(part: any): string {
+    const text = _escapeKeyText(asString(part));
+
+    return isUnsafePropKey(text) || (text.charAt(0) === "[" && text.charAt(text.length - 1) === "]") ? "[" + text + "]" : text;
+}
+
+function _escapeKeyText(text: string): string {
+    return strReplace(text, /[\\>:]/g, "\\$&");
+}
+
+// The root pseudo-suite's key: no suite's parts can make it, as an unescaped ">" is only ever the
+// middle of a " > " between two of them
+const _DEFAULT_SUITE_KEY = ">";
+
 export function makeSuiteKey(parts: any[]): string {
-    return parts.length ? parts.join(" > ") : "(default suite)";
+    return parts.length ? arrMap(parts, _sanitizeSuiteKeyPart).join(" > ") : _DEFAULT_SUITE_KEY;
 }
 
 export function getSuiteDisplayName(parts: any[]): string {
@@ -78,7 +104,7 @@ export function getSuiteKeyChain(parts: any[]): string[] {
 }
 
 export function makeTestKey(suiteParts: any[], testName: any): string {
-    return makeSuiteKey(suiteParts) + " :: " + (testName || "(unnamed test)");
+    return makeSuiteKey(suiteParts) + " :: " + _escapeKeyText(asString(testName || "(unnamed test)"));
 }
 
 /**

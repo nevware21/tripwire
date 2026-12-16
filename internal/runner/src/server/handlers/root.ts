@@ -38,6 +38,10 @@ function _buildShortcutsHtml(request: IServerRequest): string {
         items += "<li><a href=\"/__tripwire__/worker\">Worker</a> <span class=\"fs-shortcut-desc\">— Run tests in browser worker mode</span></li>\n";
     }
 
+    if (request.context.getHelpPageHtml) {
+        items += "<li><a href=\"/__tripwire__/help\">Help</a> <span class=\"fs-shortcut-desc\">— What this server serves, and the options that change it</span></li>\n";
+    }
+
     actions
         .filter((action) => action && action.name !== "" && action.name !== "__tripwire__" && action.name !== "api" && action.showInIndex !== false)
         .forEach((action) => {

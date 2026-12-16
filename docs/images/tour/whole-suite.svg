@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1082" height="268" viewBox="0 0 1082 268" role="img" aria-label="tripwire&#39;s core suite on node, in Chrome and in a web worker">
+  <title>tripwire&#39;s core suite on node, in Chrome and in a web worker</title>
+  <rect width="1082" height="268" rx="8" fill="#0d1117"/>
+  <text font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="14" xml:space="preserve">
+    <tspan x="16.0" y="28" fill="#8b949e">$</tspan><tspan x="24.4" y="28" fill="#c9d1d9"> npx tripwire --type-check -p test/tsconfig.test.json --reporter min &quot;test/src/!(browser|worker)/**/*.test.ts&quot;</tspan>
+    <tspan x="16.0" y="48" fill="#c9d1d9">  </tspan><tspan x="32.8" y="48" fill="#3fb950">2928 passing</tspan><tspan x="133.6" y="48" fill="#c9d1d9">  </tspan><tspan x="150.4" y="48" fill="#d29922">2 skipped</tspan><tspan x="226.0" y="48" fill="#c9d1d9">  </tspan><tspan x="242.8" y="48" fill="#8b949e">(5.21s)</tspan>
+    <tspan x="16" y="68"> </tspan>
+    <tspan x="16.0" y="88" fill="#8b949e">$</tspan><tspan x="24.4" y="88" fill="#c9d1d9"> npx tripwire --target browser --type-check -p test/tsconfig.test.json --reporter min &quot;test/src/!(node|worker)/**/*.test.ts&quot;</tspan>
+    <tspan x="16.0" y="108" fill="#39c5cf">Launching </tspan><tspan x="100.0" y="108" fill="#56d4dd">browser</tspan><tspan x="158.8" y="108" fill="#39c5cf"> target via Puppeteer...</tspan>
+    <tspan x="16" y="128"> </tspan>
+    <tspan x="16.0" y="148" fill="#c9d1d9">  </tspan><tspan x="32.8" y="148" fill="#3fb950">2928 passing</tspan><tspan x="133.6" y="148" fill="#c9d1d9">  </tspan><tspan x="150.4" y="148" fill="#d29922">1 skipped</tspan><tspan x="226.0" y="148" fill="#c9d1d9">  </tspan><tspan x="242.8" y="148" fill="#8b949e">(3.36s)</tspan>
+    <tspan x="16" y="168"> </tspan>
+    <tspan x="16.0" y="188" fill="#8b949e">$</tspan><tspan x="24.4" y="188" fill="#c9d1d9"> npx tripwire --target worker --type-check -p test/tsconfig.test.json --reporter min &quot;test/src/!(node|browser)/**/*.test.ts&quot;</tspan>
+    <tspan x="16.0" y="208" fill="#39c5cf">Launching </tspan><tspan x="100.0" y="208" fill="#56d4dd">worker</tspan><tspan x="150.4" y="208" fill="#39c5cf"> target via Puppeteer...</tspan>
+    <tspan x="16" y="228"> </tspan>
+    <tspan x="16.0" y="248" fill="#c9d1d9">  </tspan><tspan x="32.8" y="248" fill="#3fb950">2928 passing</tspan><tspan x="133.6" y="248" fill="#c9d1d9">  </tspan><tspan x="150.4" y="248" fill="#d29922">1 skipped</tspan><tspan x="226.0" y="248" fill="#c9d1d9">  </tspan><tspan x="242.8" y="248" fill="#8b949e">(3.06s)</tspan>
+  </text>
+</svg>

@@ -25,6 +25,13 @@ export interface IServerContext {
     bindAddress?: string;
 
     /**
+     * The other names a request may address the server by (`--allowed-host`, see
+     * ITripwireConfig.allowedHosts), from parseAllowedHost. A request sent to any name that is not this
+     * machine's or one of these is refused, as another site's page pointed at this machine.
+     */
+    allowedHosts?: string[];
+
+    /**
      * Optional function to get the HTML for the home page.
      * @returns The HTML string for the home page.
      */
@@ -101,6 +108,15 @@ export interface IServerContext {
      * @returns A complete HTML document string.
      */
     getFsListingHtml?: (style: string, relativePath: string, entries: IFsEntry[], extraHtml?: string) => string;
+
+    /**
+     * Optional callback to generate the server's help page, served at `/__tripwire__/help`: what
+     * the server serves, and the options that change it. Without one there is no help page (it is
+     * a 404), and the root listing has no link to it.
+     *
+     * @returns A complete HTML document string.
+     */
+    getHelpPageHtml?: () => string;
 
     /**
      * Callback function called when the run is complete.
