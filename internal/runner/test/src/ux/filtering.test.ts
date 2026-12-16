@@ -403,14 +403,14 @@ describe("ux filtering", () => {
             filtering.applyFailedOnlyFilter();
 
             const node = testState[makeTestKey([], "loose")];
-            assert.deepEqual(getSuiteKeyChain(node.suiteParts), ["(default suite)"]);
-            assert.isFalse(_isHidden(suiteState["(default suite)"]));
+            assert.deepEqual(getSuiteKeyChain(node.suiteParts), [ makeSuiteKey([]) ]);
+            assert.isFalse(_isHidden(suiteState[makeSuiteKey([])]));
 
             node.status = "passed";
             filtering.updateFailedOnlyForTest(node);
 
             assert.isTrue(_isHidden(node));
-            assert.isTrue(_isHidden(suiteState["(default suite)"]));
+            assert.isTrue(_isHidden(suiteState[makeSuiteKey([])]));
         });
 
         it("should tolerate a node with no element, or none at all", () => {

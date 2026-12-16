@@ -7,7 +7,7 @@
  */
 
 /*
- * Allows TypeScript to resolve static .html and .css imports.
+ * Allows TypeScript to resolve static .html, .css and .md imports.
  * These are transformed to inlined string constants by the Rollup inlineText plugin at build time.
  */
 declare module "*.html" {
@@ -16,6 +16,11 @@ declare module "*.html" {
 }
 
 declare module "*.css" {
+    const content: string;
+    export default content;
+}
+
+declare module "*.md" {
     const content: string;
     export default content;
 }

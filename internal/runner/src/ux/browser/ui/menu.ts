@@ -6,6 +6,9 @@
  * Licensed under the MIT license.
  */
 
+import { scheduleTimeoutWith } from "@nevware21/ts-utils";
+import { runnerTimers } from "../../../shared/timers";
+
 /**
  * A menu button (the "..." actions button) built to the WAI-ARIA menu button pattern, because
  * the actions it hides -- reloading the tests, clearing the run, stopping the server -- have to
@@ -56,22 +59,41 @@ export function nextMenuIndex(count: number, current: number, key: string): numb
     return -1;
 }
 
+// The menu's entries: plain actions, the radio entries of a choice such as the target, and the
+// checkbox entries of a setting
+const _ITEM_SELECTOR = "[role='menuitem'], [role='menuitemradio'], [role='menuitemcheckbox']";
+
 function _isDisabled(item: HTMLElement): boolean {
     return item.getAttribute("aria-disabled") === "true";
 }
 
+/** Whether `item` is showing: neither it nor anything between it and `menu` is `hidden`. */
+function _isShown(item: HTMLElement, menu: HTMLElement): boolean {
+    for (let node: any = item; node && node !== menu; node = node.parentNode) {
+        if (node.hasAttribute && node.hasAttribute("hidden")) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 /**
- * Wires `button` up as the menu button for `menu`, whose children carry `role="menuitem"`.
+ * Wires `button` up as the menu button for `menu`, whose entries carry `role="menuitem"` (or
+ * `menuitemradio`, for one of a set of choices, or `menuitemcheckbox`, for a setting).
  * The menu is shown and hidden with the `hidden` attribute, so it is removed from the
- * accessibility tree while closed rather than merely painted out of sight.
+ * accessibility tree while closed rather than merely painted out of sight. Entries can be hidden
+ * the same way, alone or in a group, and the keys then pass over them.
  */
 export function createMenu(button: HTMLElement, menu: HTMLElement): void {
     function items(): HTMLElement[] {
-        const found = menu.querySelectorAll("[role='menuitem']");
+        const found = menu.querySelectorAll(_ITEM_SELECTOR);
         const result: HTMLElement[] = [];
 
         for (let lp = 0; lp < found.length; lp++) {
-            result.push(found[lp] as HTMLElement);
+            if (_isShown(found[lp] as HTMLElement, menu)) {
+                result.push(found[lp] as HTMLElement);
+            }
         }
 
         return result;
@@ -160,6 +182,14 @@ export function createMenu(button: HTMLElement, menu: HTMLElement): void {
             return;
         }
 
+        const active = document.activeElement as HTMLElement | null;
+        if (evt.key === " " && active && active.tagName === "A" && menu.contains(active)) {
+            // Space chooses a link entry as it does a button one: a link itself answers only Enter
+            evt.preventDefault();
+            active.click();
+            return;
+        }
+
         const moveTo = nextMenuIndex(items().length, currentIndex(), evt.key);
         if (moveTo >= 0) {
             evt.preventDefault();
@@ -171,7 +201,7 @@ export function createMenu(button: HTMLElement, menu: HTMLElement): void {
     // page registered on that button sits in the bubble phase, on the button itself.
     menu.addEventListener("click", (evt) => {
         const target = evt.target as HTMLElement;
-        const item = target && target.closest ? (target.closest("[role='menuitem']") as HTMLElement) : null;
+        const item = target && target.closest ? (target.closest(_ITEM_SELECTOR) as HTMLElement) : null;
 
         if (item && _isDisabled(item)) {
             evt.preventDefault();
@@ -182,7 +212,7 @@ export function createMenu(button: HTMLElement, menu: HTMLElement): void {
     // Bubble, so this runs *after* the item's own handler has done its work.
     menu.addEventListener("click", (evt) => {
         const target = evt.target as HTMLElement;
-        if (target && target.closest && target.closest("[role='menuitem']")) {
+        if (target && target.closest && target.closest(_ITEM_SELECTOR)) {
             close(true);
         }
     });
@@ -198,7 +228,7 @@ export function createMenu(button: HTMLElement, menu: HTMLElement): void {
     // straight into another field, say) closes it too, so a menu can never be left open and
     // detached from where the user actually is.
     menu.addEventListener("focusout", () => {
-        setTimeout(() => {
+        scheduleTimeoutWith(runnerTimers, () => {
             const active = document.activeElement as Node;
             if (isOpen() && !menu.contains(active) && active !== button) {
                 close(false);

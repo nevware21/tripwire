@@ -1,7 +1,6 @@
 import nodeResolve from "@rollup/plugin-node-resolve";
 import commonjs from "@rollup/plugin-commonjs";
 import cleanup from 'rollup-plugin-cleanup';
-import minify from "rollup-plugin-minify-es";
 
 const UglifyJs = require('uglify-js');
 
@@ -69,11 +68,12 @@ export function uglify3(options = {}) {
     }
 }
 
+// Which builds are ES5, the resolver that keeps each dependency's ES5 build in them, and the check
+// that fails a build holding anything newer (see tools/rollupEs5.js, which core and shim/chai share)
+const { isEs5, preferMainFields, failOnNonEs5 } = require("../../tools/rollupEs5.js")(require("typescript"));
+
 const rollupConfigFactory = (srcPath, destPath, isMinified, path, format = "iife", postfix = "") => {
-    let mainFields = [ "module", "main" ];
-    if (destPath === "es6") {
-        mainFields = [ "esnext", "module", "main" ];
-    }
+    const mainFields = [ "module", "main" ];
 
     const taskRollupConfig = {
         input: `./${srcPath}/index.js`,
@@ -83,9 +83,13 @@ const rollupConfigFactory = (srcPath, destPath, isMinified, path, format = "iife
             format: format,
             name: "nevware21.tripwire.chai",
             freeze: false,
-            sourcemap: true
+            sourcemap: true,
+            globals: {
+                "@nevware21/tripwire": "nevware21.tripwire"
+            }
         },
-        external: [ "fs", "path" ],
+        // Core is a runtime dependency, packaged in its own bundle: loaded beside this one, never a copy in it
+        external: [ "fs", "path", "@nevware21/tripwire" ],
         plugins: [
             nodeResolve({
                 module: true,
@@ -105,48 +109,38 @@ const rollupConfigFactory = (srcPath, destPath, isMinified, path, format = "iife
 
     if (isMinified) {
         taskRollupConfig.output.file = `./${destPath}/${path}/${outputName}${postfix}.min.js`;
-        if (format !== "esm") {
-            taskRollupConfig.plugins.push(
-                uglify3({
-                    ie8: false,
-                    toplevel: true,
-                    compress: {
-                        passes:3,
-                        unsafe: true
-                    },
-                    output: {
-                        preamble: banner,
-                        webkit:true
-                    }
-                })
-            );
-        } else {
-            taskRollupConfig.plugins.push(
-                minify({
-                    ie8: false,
-                    toplevel: true,
-                    compress: {
-                        passes:3,
-                        unsafe: true
-                    },
-                    output: {
-                        preamble: banner,
-                        webkit:true
-                    }
-                })
-            );
-        }
+        taskRollupConfig.plugins.push(
+            uglify3({
+                ie8: false,
+                // Not an ES module: an iife or umd bundle is a classic script. uglify-js defaults
+                // `module` on, which compresses as though the code were an ES2015+ module --
+                // dropping its "use strict" as redundant, writing its functions as arrows an ES5
+                // engine cannot run, and, with the top level its own, declaring its helpers as
+                // globals of the page (`e`, `t`) that a test's own names then replace.
+                module: false,
+                // Not `unsafe`: among other things it writes String(x) as ""+x, which throws for a
+                // Symbol -- and an assertion turns the test's own values into text
+                compress: {
+                    passes:3
+                },
+                output: {
+                    preamble: banner,
+                    webkit:true
+                }
+            })
+        );
+    }
+
+    // The ES5 builds: each package by its ES5 build, and nothing in the result an ES5 engine cannot parse
+    if (isEs5(srcPath)) {
+        taskRollupConfig.plugins.unshift(preferMainFields(mainFields));
+        taskRollupConfig.plugins.push(failOnNonEs5());
     }
 
     return taskRollupConfig;
 };
 
 const rollupConfigMainEntry = (srcPath, destPath, path, format = "umd") => {
-    let mainFields = [ "module", "main" ];
-    if (destPath === "es6") {
-        mainFields = [ "esnext", "module", "main" ];
-    }
-
     const taskRollupConfig = {
         input: `./${srcPath}/index.js`,
         output: {
@@ -155,13 +149,16 @@ const rollupConfigMainEntry = (srcPath, destPath, path, format = "umd") => {
             format: format,
             name: "nevware21.tripwire.chai",
             freeze: false,
-            sourcemap: true
+            sourcemap: true,
+            globals: {
+                "@nevware21/tripwire": "nevware21.tripwire",
+                "@nevware21/ts-utils": "nevware21.ts-utils",
+                "@nevware21/ts-async": "nevware21.ts-async"
+            }
         },
-        external: [ "fs", "path" ],
+        // The packages it depends on, as core's own main entry leaves its dependencies: loaded beside it
+        external: [ "fs", "path", "@nevware21/tripwire", "@nevware21/ts-utils", "@nevware21/ts-async" ],
         plugins: [
-            nodeResolve({
-                dedupe: ["@nevware21/ts-utils", "@nevware21/ts-async"]
-            }),
             cleanup({
                 comments: [
                     /[#@]__/,
@@ -172,6 +169,11 @@ const rollupConfigMainEntry = (srcPath, destPath, path, format = "umd") => {
             })
         ]
     };
+
+    // Nothing in an ES5 build an ES5 engine cannot parse
+    if (isEs5(srcPath)) {
+        taskRollupConfig.plugins.push(failOnNonEs5());
+    }
 
     return taskRollupConfig;
 };
@@ -196,7 +198,7 @@ export default [
     rollupConfigMainEntry("build/es5/mod", "dist/es5", "mod", "es"),
     rollupConfigMainEntry("build/es6/mod", "dist/es6", "mod", "es"),
 
-    // Self contained bundles (Used for testing -- will be removed in a future release)
+    // The ES5 umd bundle in dist, with core loaded beside it (Used for testing -- will be removed in a future release)
     rollupConfigFactory("build/es5/mod", "dist/es5", false, "umd", "umd"),
 
     // ES5 Bundles

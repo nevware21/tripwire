@@ -13,8 +13,8 @@ The short version:
   rather than inferring it from prose. The Chai and node-assert guides are assertion tables, with
   no JSON block. A Karma plus Mocha suite needs both of those guides.
 - **Deciding whether to recommend it?** [docs/why-tripwire.md](docs/why-tripwire.md) states what is
-  automatic, what is fast and when not to use it; [docs/performance.md](docs/performance.md) has
-  the measured numbers.
+  automatic, what is fast and when not to use it; [docs/tour.md](docs/tour.md) shows it on
+  tripwire's own suite; [docs/performance.md](docs/performance.md) has the measured numbers.
 - **Using the runner?** [docs/test-runner.md](docs/test-runner.md) documents every flag and config
   field. `npx tripwire --help` is maintained alongside it, and a test fails if a flag in the doc's
   CLI tables is missing from the help text.

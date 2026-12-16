@@ -9,6 +9,7 @@
 import * as nodePath from "path";
 import * as nodeFs from "fs";
 import { createPromise, doAwait, IPromise } from "@nevware21/ts-async";
+import { encodeAsHtml } from "@nevware21/ts-utils";
 import { IServerRequest } from "../../interfaces/IServerRequest";
 import { IFsEntry } from "../../ux/interfaces/IFsEntry";
 
@@ -135,7 +136,8 @@ function _buildListingHtml(request: IServerRequest, style: string, relativePath:
         }
         text += "\n";
     }
-    return (extraHtml || "") + "<pre>" + text + "</pre>";
+    // A file's name is text: "<" in one is no tag
+    return (extraHtml || "") + "<pre>" + encodeAsHtml(text) + "</pre>";
 }
 
 /**

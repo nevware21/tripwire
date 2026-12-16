@@ -11,6 +11,8 @@ npx tripwire --target worker  "test/**/*.test.ts"     # a real Worker inside Chr
 ```
 
 This page says what that buys you, what it costs, and when another tool is the better choice.
+[Tripwire in action](tour.md) shows it on tripwire's own suite, with screenshots of each target,
+coverage and the interactive browser page.
 
 ## What is automatic
 
@@ -64,7 +66,7 @@ feature set.
 | Mocking / spies / snapshots | **none** | bring your own | bring your own | built in |
 | Parallel test processes | **no** | yes | one per browser | yes |
 | Reporters | 14 built in, plus custom modules | plugins | plugins | built in |
-| Coverage | `--coverage` built in for browser and worker, including never-imported sources; `nyc` wrapper on node | `nyc` wrapper | `karma-coverage` plugin | built in |
+| Coverage | `--coverage` for browser and worker on a puppeteer launch, including never-imported sources (with `istanbul-lib-instrument` and `nyc` installed); `nyc` wrapper on node | `nyc` wrapper | `karma-coverage` plugin | built in |
 | Config | one `.tripwirerc`; every setting has a field (`--fgrep` folds into `grep`) | `.mocharc` | `karma.conf.js` | `jest.config` / `vitest.config` |
 | Browser engine choice | Chrome via puppeteer; any browser or device through `--browser-launch manual` | n/a | launchers | n/a |
 
@@ -89,6 +91,8 @@ dependencies, and can be used under any runner.
 
 ## Where to go next
 
+- See it run: [Tripwire in action](tour.md) -- tripwire's own suite on all three targets, coverage
+  and the interactive page, with screenshots.
 - Coming from somewhere else: [Mocha](migration/migrating-from-mocha.md),
   [Karma](migration/migrating-from-karma.md), [Jest or Vitest](migration/migrating-from-jest.md),
   [Chai](migration/migrating-from-chai.md), [node's `assert`](migration/migrating-from-node-assert.md).

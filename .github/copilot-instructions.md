@@ -22,6 +22,7 @@ This is a Rush monorepo with the following main components:
 - **`internal/runner/`** - The `tripwire` CLI test runner: arg parsing, targets, reporters, coverage (`@nevware21/tripwire-runner`, bundled into `core/bin/tripwire.js` at build time)
 - **`internal/benchmark/`** - Internal, unpublished harness measuring the tripwire runner against mocha and karma over the `core` and `shim/chai` suites (`@nevware21/tripwire-benchmark`). The only place Karma and ts-mocha are configured; see `internal/benchmark/README.md`
 - **`common/`** - Rush monorepo shared configuration
+- **`tools/`** - Build helpers shared by the packages' rollup configs, never published: `rollupEs5.js` keeps each dependency's ES5 build in the ES5 bundles of `core` and `shim/chai` and fails a build whose ES5 output holds anything newer. It sits outside every Rush project's folder, so an incremental `rush build` does not notice a change to it: after editing it, run `rush rebuild` (or `npm run package` in `core` and `shim/chai`)
 - **`docs/`** - Hand-written guides, published as the GitHub Pages site (TypeDoc API output is generated separately)
 
 ### Build System
@@ -277,8 +278,8 @@ expect(() => { doSomething(); }).to.not.throw();
 ## Dependencies
 
 ### Runtime Dependencies
-- `@nevware21/ts-utils` - Core utility functions (>= 0.12.6 < 2.x)
-- `@nevware21/ts-async` - Async utilities (>= 0.5.4 < 2.x)
+- `@nevware21/ts-utils` - Core utility functions (>= 0.20.1 < 2.x)
+- `@nevware21/ts-async` - Async utilities (>= 0.7.0 < 2.x)
 - `tslib` - TypeScript runtime helpers
 
 ### Development Dependencies
@@ -298,7 +299,9 @@ expect(() => { doSomething(); }).to.not.throw();
 
 1. **Minimal Dependencies**: Avoid adding new external dependencies unless absolutely necessary
 2. **Cross-Environment Support**: All core functionality must work in node, browser, and worker
-3. **ES5 Compatibility**: Maintain ES5 compatibility in the compiled output
+3. **ES5 Compatibility**: Maintain ES5 compatibility in the compiled output -- `npm run package`
+   fails if an ES5 build (the `iife` and `umd` bundles under `bundle/es5`, and `dist/es5`) holds any
+   ES2015 syntax, wherever it came from; the `bundle/es6` and `dist/es6` builds are ES2015 by design
 4. **Rush Updates**: Run `rush update --recheck --purge --full` after dependency changes
 5. **Documentation**: Mandatory, and part of the same change — update TypeDoc comments for API
    changes **and** every hand-written guide the change affects. See *Mandatory Documentation

@@ -8,12 +8,14 @@
 
 import * as fs from "fs";
 import * as http from "http";
+import * as net from "net";
 import * as os from "os";
 import * as path from "path";
 import { replaceAnsi } from "@nevware21/chromacon";
 import { assert } from "@nevware21/tripwire";
 import { _failRequest, _startServer } from "../../../src/server/server";
 import { _readDirEntries } from "../../../src/server/handlers/fs";
+import { _reportResultApiHandler } from "../../../src/server/handlers/api/reportResult";
 import { IServer } from "../../../src/interfaces/IServer";
 
 interface IResponse {
@@ -25,8 +27,10 @@ interface IResponse {
 /**
  * Sends one request to the server and collects the whole response. The path is sent exactly as given,
  * so encoded traversal attempts reach the server undecoded.
+ *
+ * @param headers - Headers besides the ones sent: a `host` names the server as another name would.
  */
-function send(server: IServer, method: string, reqPath: string, agent?: http.Agent): Promise<IResponse> {
+function send(server: IServer, method: string, reqPath: string, agent?: http.Agent, headers?: { [name: string]: string }): Promise<IResponse> {
     const target = new URL(server.url);
 
     return new Promise((resolve, reject) => {
@@ -35,7 +39,10 @@ function send(server: IServer, method: string, reqPath: string, agent?: http.Age
             port: target.port,
             method: method,
             path: reqPath,
-            agent: agent || false
+            agent: agent || false,
+            // Anything but a GET is sent as the runner's own page sends it -- JSON -- so what is checked is
+            // the route's own answer: a POST of anything else is refused before any route (see post())
+            headers: Object.assign(method !== "GET" ? { "content-type": "application/json" } : {}, headers || {})
         }, (res) => {
             const chunks: Buffer[] = [];
             res.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -45,6 +52,34 @@ function send(server: IServer, method: string, reqPath: string, agent?: http.Age
 
         req.on("error", reject);
         req.end();
+    });
+}
+
+/**
+ * Sends a POST of `body` -- as JSON unless `headers` say otherwise -- and collects the whole response. One
+ * not answered within 5s fails, saying so, rather than leaving a test to its timeout.
+ */
+function post(server: IServer, reqPath: string, body: string, headers?: { [name: string]: string }): Promise<IResponse> {
+    const target = new URL(server.url);
+
+    return new Promise((resolve, reject) => {
+        const req = http.request({
+            host: target.hostname,
+            port: target.port,
+            method: "POST",
+            path: reqPath,
+            agent: false,
+            headers: Object.assign({ "content-type": "application/json" }, headers || {})
+        }, (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (chunk: Buffer) => chunks.push(chunk));
+            res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
+            res.on("error", reject);
+        });
+
+        req.setTimeout(5000, () => req.destroy(new Error("no answer to the POST of " + reqPath + " within 5s")));
+        req.on("error", reject);
+        req.end(body);
     });
 }
 
@@ -165,6 +200,41 @@ describe("server", function () {
                 assert.includes(res.body, "href=\"/status\">Status</a>");
                 assert.isFalse(res.body.indexOf("well-known") !== -1, "hidden actions are not listed");
                 assert.isFalse(res.body.indexOf("href=\"/api\"") !== -1, "the api is not a page to visit");
+                assert.isFalse(res.body.indexOf("/__tripwire__/help") !== -1, "nor a help page the context has none of");
+            });
+        });
+
+        it("links to the help page when the context has one, and serves it", async () => {
+            const context = makeContext({ fsRoot, getHelpPageHtml: () => "<help page>" });
+
+            await withServer(context, async (server) => {
+                assert.includes((await send(server, "GET", "/")).body, "<li><a href=\"/__tripwire__/help\">Help</a> <span class=\"fs-shortcut-desc\">");
+
+                const res = await send(server, "GET", "/__tripwire__/help");
+                assert.equal(res.status, 200);
+                assert.equal(res.headers["content-type"], "text/html; charset=utf-8");
+                assert.equal(res.body, "<help page>");
+                assert.equal(res.headers["cache-control"], "no-store", "never cached, as it is drawn in the latest Appearance choices");
+                assert.equal((await send(server, "POST", "/__tripwire__/help")).status, 404, "a page to read, not to post to");
+                assert.equal((await send(server, "GET", "/__tripwire__/help/more")).status, 404);
+            });
+
+            await withServer(makeContext({ fsRoot }), async (server) => {
+                assert.equal((await send(server, "GET", "/__tripwire__/help")).status, 404, "and has none without one");
+            });
+        });
+
+        it("answers a help page that fails to draw with 500, and keeps serving", async () => {
+            const context = makeContext({
+                fsRoot,
+                getHelpPageHtml: () => {
+                    throw new Error("no help");
+                }
+            });
+
+            await withServer(context, async (server) => {
+                assert.equal((await send(server, "GET", "/__tripwire__/help")).status, 500);
+                assert.equal((await send(server, "GET", "/hello.txt")).body, "hello world");
             });
         });
 
@@ -328,6 +398,181 @@ describe("server", function () {
                 assert.equal((await send(server, "GET", "/api/unknown")).status, 404);
             });
         });
+
+        it("takes a run's result only from the runner's own page, refusing any other POST before a handler reads it", async () => {
+            const results: any[] = [];
+            const context = makeContext({
+                fsRoot,
+                getApiHandler: (apiUrl: string) => apiUrl === "/result" ? _reportResultApiHandler : undefined,
+                onComplete: (result: any) => results.push(result)
+            });
+
+            await withServer(context, async (server) => {
+                const host = new URL(server.url).host;
+                const port = new URL(server.url).port;
+                const result = JSON.stringify({ summary: { total: 1 } });
+
+                assert.equal((await post(server, "/api/result", result, { "content-type": "text/plain" })).status, 415, "a text body, which another site's page can send without asking first");
+                assert.equal((await post(server, "/api/result", result, { origin: "https://example.com" })).status, 403, "from a page another site served");
+                const rebound = await post(server, "/api/result", result, { host: "rebound.example.com:" + port, origin: "http://rebound.example.com:" + port });
+                assert.equal(rebound.status, 403, "to a name that is not this machine's: another site's page, pointed at it");
+                assert.includes(JSON.parse(rebound.body).error, "add that name with --allowed-host");
+                assert.equal((await post(server, "/api/log", "{}", { host: "rebound.example.com:" + port })).status, 403);
+                assert.equal((await post(server, "/api/log", "{}", { host: "rebound.example.com:" + port + ":1" })).status, 403, "no host at all");
+                assert.deepEqual(results, [], "no result was taken");
+
+                const refusals = context.logged.filter((line: string) => line.indexOf("Refused ") === 0);
+                assert.deepEqual(refusals, [
+                    "Refused POST /api/result: this server answers only to this machine's own names: it was reached as rebound.example.com" +
+                        ", which is not one -- add that name with --allowed-host",
+                    "Refused POST /api/log: this server answers only to this machine's own names: it was reached as \"rebound.example.com:" + port + ":1\"" +
+                        ", which is not one -- add that name with --allowed-host"
+                ], "the name to allow, said once -- and what is no name as it came, quoted");
+
+                assert.equal((await post(server, "/api/result", result, { origin: "http://" + host })).status, 202);
+                assert.deepEqual(results, [ { summary: { total: 1 } } ]);
+            });
+        });
+
+        it("answers no request sent to a name that is not this machine's -- another site's page pointed at it -- saying which name to allow", async () => {
+            const context = makeContext({ fsRoot });
+
+            await withServer(context, async (server) => {
+                const port = new URL(server.url).port;
+                const as = (host: string) => ({ host: host + ":" + port });
+                // The name alone, without the port, as --allowed-host takes it
+                const error = (host: string) => "this server answers only to this machine's own names: it was reached as " + host +
+                    ", which is not one -- add that name with --allowed-host";
+
+                const file = await send(server, "GET", "/hello.txt", undefined, as("rebound.example.com"));
+                assert.equal(file.status, 403, "not even a file of the project's, which the page would otherwise read as its own");
+                assert.equal(file.headers["content-type"], "text/plain; charset=utf-8", "said as a browser shows it");
+                assert.equal(file.body, error("rebound.example.com"));
+                for (const reqPath of [ "/", "/sub/", "/api/status", "/status/200", "/__tripwire__/help", "/.well-known/appspecific/com.chrome.devtools.json" ]) {
+                    assert.equal((await send(server, "GET", reqPath, undefined, as("rebound.example.com"))).status, 403, reqPath);
+                }
+                assert.equal((await send(server, "HEAD", "/hello.txt", undefined, as("rebound.example.com"))).status, 403, "whatever the method");
+
+                await send(server, "GET", "/", undefined, as("other.example.com"));
+                await send(server, "GET", "/", undefined, as("Other.Example.com"));
+                assert.deepEqual(context.logged.filter((line: string) => line.indexOf("Refused ") === 0), [
+                    "Refused GET /hello.txt: " + error("rebound.example.com"),
+                    "Refused GET /: " + error("other.example.com")
+                ], "each name to allow said once, in whatever case it came");
+
+                assert.equal((await send(server, "GET", "/hello.txt", undefined, as("localhost"))).body, "hello world", "this machine's own names are answered");
+                assert.equal((await send(server, "GET", "/hello.txt", undefined, as("127.0.0.1"))).body, "hello world");
+            });
+        });
+
+        it("answers a request sent to this machine by its own name, read from the machine", async function () {
+            const context = makeContext({ fsRoot });
+            const hostname = os.hostname();
+            const short = hostname.split(".")[0];
+            if (!short || net.isIP(hostname)) {
+                // A machine named by an address alone has no name of its own to be reached by
+                this.skip();
+            }
+
+            await withServer(context, async (server) => {
+                const port = new URL(server.url).port;
+
+                assert.equal((await send(server, "GET", "/hello.txt", undefined, { host: hostname + ":" + port })).body, "hello world", hostname);
+                assert.equal((await send(server, "GET", "/hello.txt", undefined, { host: short + ":" + port })).body, "hello world", short);
+                assert.equal((await send(server, "GET", "/hello.txt", undefined, { host: short + ".local:" + port })).body, "hello world", "on the local network");
+                assert.equal((await send(server, "GET", "/hello.txt", undefined, { host: short + ".attacker.example:" + port })).status, 403, "the name in front of another's domain");
+                assert.deepEqual(context.logged.filter((line: string) => line.indexOf("Refused ") === 0), [
+                    "Refused GET /hello.txt: this server answers only to this machine's own names: it was reached as " + short.toLowerCase() +
+                        ".attacker.example, which is not one -- add that name with --allowed-host"
+                ]);
+            });
+        });
+
+        it("says the first few names refused, and then that further ones are not shown", async () => {
+            const context = makeContext({ fsRoot });
+
+            await withServer(context, async (server) => {
+                for (let lp = 1; lp <= 8; lp++) {
+                    assert.equal((await send(server, "GET", "/", undefined, { host: "a" + lp + ".attacker.example" })).status, 403);
+                    assert.equal((await send(server, "GET", "/", undefined, { host: "a" + lp + ".attacker.example" })).status, 403, "the same again says nothing more");
+                }
+
+                const refusals = context.logged.filter((line: string) => line.indexOf("Refused ") === 0);
+                assert.equal(refusals.length, 6, refusals.join("\n"));
+                assert.includes(refusals[4], "reached as a5.attacker.example");
+                assert.equal(refusals[5], "Refused requests to further names are not shown");
+            });
+        });
+
+        it("cuts a long URL and a long name short in what it says of a refused request", async () => {
+            const context = makeContext({ fsRoot });
+
+            await withServer(context, async (server) => {
+                const longPath = "/" + new Array(301).join("p");
+                assert.equal((await send(server, "GET", longPath, undefined, { host: new Array(301).join("n") + ".attacker.example" })).status, 403);
+
+                const refusals = context.logged.filter((line: string) => line.indexOf("Refused ") === 0);
+                assert.equal(refusals.length, 1, refusals.join("\n"));
+                assert.equal(refusals[0], "Refused GET /" + new Array(97).join("p") + "...: this server answers only to this machine's own names: it was reached as " +
+                    new Array(98).join("n") + "..., which is not one -- add that name with --allowed-host");
+            });
+        });
+
+        it("says a refused request's host in printable characters alone, whatever bytes it came with", async () => {
+            const context = makeContext({ fsRoot });
+
+            await withServer(context, async (server) => {
+                // Node's HTTP parser lets a header's 0x80 to 0xff through: a C1 control is among them
+                assert.equal((await send(server, "GET", "/a", undefined, { host: String.fromCharCode(0x9b) + "31mevil.example" })).status, 403);
+
+                assert.deepEqual(context.logged.filter((line: string) => line.indexOf("Refused ") === 0), [
+                    "Refused GET /a: this server answers only to this machine's own names: it was reached as \"?31mevil.example\", which is not one -- add that name with --allowed-host"
+                ]);
+            });
+        });
+
+        it("answers a request sent to a name the run allows", async () => {
+            await withServer(makeContext({ fsRoot, allowedHosts: [ "tests", ".app.github.dev" ] }), async (server) => {
+                const port = new URL(server.url).port;
+                assert.equal((await send(server, "GET", "/hello.txt", undefined, { host: "tests:" + port })).body, "hello world");
+                assert.equal((await send(server, "GET", "/hello.txt", undefined, { host: "box-4000.app.github.dev" })).body, "hello world");
+                assert.equal((await send(server, "GET", "/hello.txt", undefined, { host: "tests.attacker.example:" + port })).status, 403);
+            });
+        });
+
+        it("takes a POST sent to a name the run allows", async () => {
+            const results: any[] = [];
+            const context = makeContext({
+                fsRoot,
+                allowedHosts: [ "tests" ],
+                getApiHandler: (apiUrl: string) => apiUrl === "/result" ? _reportResultApiHandler : undefined,
+                onComplete: (result: any) => results.push(result)
+            });
+
+            await withServer(context, async (server) => {
+                const port = new URL(server.url).port;
+                assert.equal((await post(server, "/api/result", "{}", { host: "tests:" + port, origin: "http://tests:" + port })).status, 202);
+                assert.equal(results.length, 1);
+            });
+        });
+
+        it("ends the run with an error for a result far too long to be one, without reading it", async () => {
+            const results: any[] = [];
+            const context = makeContext({
+                fsRoot,
+                getApiHandler: (apiUrl: string) => apiUrl === "/result" ? _reportResultApiHandler : undefined,
+                onComplete: (result: any) => results.push(result)
+            });
+
+            await withServer(context, async (server) => {
+                // Declared longer than any result is kept; the server answers before the body arrives
+                const res = await post(server, "/api/result", "{}", { "content-length": String(512 * 1024 * 1024 + 1) });
+                assert.equal(res.status, 413);
+                assert.equal(results.length, 1);
+                assert.equal(results[0].error, "the run's result was not kept: it is longer than 512 MB");
+                assert.deepEqual(JSON.parse(res.body), { error: "the run's result was not kept: it is longer than 512 MB" }, "and the page is told why");
+            });
+        });
     });
 
     describe("runtime assets", () => {
@@ -361,6 +606,24 @@ describe("server", function () {
                 assert.equal((await send(server, "GET", "/__tripwire__/nested/runner-client.js.map")).body, "{\"map\":1}", "a nested path under /__tripwire__/ is reduced to the asset name");
                 assert.equal((await send(server, "GET", "/src/app.ts")).body, "export {}");
             });
+        });
+
+        it("serves the project's own src folder and files where the runner has no asset of that name", async () => {
+            fs.mkdirSync(path.join(fsRoot, "src"), { recursive: true });
+            fs.writeFileSync(path.join(fsRoot, "src", "own.ts"), "export const own = 1;", "utf8");
+            try {
+                await withServer(assetContext(), async (server) => {
+                    assert.equal((await send(server, "GET", "/src/app.ts")).body, "export {}", "the runner's own asset first");
+                    assert.equal((await send(server, "GET", "/src/own.ts")).body, "export const own = 1;", "then the project's file");
+
+                    const listing = await send(server, "GET", "/src/");
+                    assert.equal(listing.status, 200, "and its folder is listed, as the listing's link to it expects");
+                    assert.includes(listing.body, "[FILE] own.ts");
+                    assert.equal((await send(server, "GET", "/src/missing.ts")).status, 404);
+                });
+            } finally {
+                fs.rmSync(path.join(fsRoot, "src"), { recursive: true, force: true });
+            }
         });
 
         it("does not treat a source map name inside another folder as a runtime asset", async () => {
@@ -398,6 +661,31 @@ describe("server", function () {
                 assert.equal(res.status, 200);
                 assert.equal(res.body, "# readme");
             });
+        });
+
+        it("asks for a folder in the case it was asked for, while finding the server's own actions in any case", async () => {
+            const asked: string[] = [];
+            fs.mkdirSync(path.join(fsRoot, "Tests"), { recursive: true });
+            fs.writeFileSync(path.join(fsRoot, "Tests", "Case.txt"), "case", "utf8");
+            try {
+                const context = makeContext({
+                    fsRoot,
+                    getAsset: (url: string): any => {
+                        asked.push(url);
+                        return undefined;
+                    }
+                });
+
+                await withServer(context, async (server) => {
+                    const res = await send(server, "GET", "/Tests/Case.txt");
+                    assert.equal(res.status, 200, "on a case-sensitive file system too");
+                    assert.equal(res.body, "case");
+                    assert.deepEqual(asked, [ "/Tests/Case.txt" ], "the context's assets are asked by the path as it was asked for");
+                    assert.deepEqual(JSON.parse((await send(server, "GET", "/API/status")).body), { status: "running" }, "an action, in any case");
+                });
+            } finally {
+                fs.rmSync(path.join(fsRoot, "Tests"), { recursive: true, force: true });
+            }
         });
 
         it("lists a folder, with file sizes", async () => {
@@ -544,6 +832,34 @@ describe("server", function () {
             assert.includes(log, "[http] GET /hello.txt 200");
             assert.includes(log, "[http] GET /no-such-file.txt 404");
             assert.includes(log, "[http] GET /status/503 503");
+        });
+
+        it("logs a URL whole, however long", async () => {
+            const context = makeContext({ fsRoot, verbose: true });
+            const deep = "/" + new Array(151).join("d");
+
+            await withServer(context, async (server) => {
+                await send(server, "GET", deep);
+            });
+
+            assert.includes(context.logged.join("\n"), "[http] GET " + deep + " 404");
+        });
+
+        it("logs a URL in printable characters alone, where the HTTP parser lets another byte through at all", async () => {
+            const context = makeContext({ fsRoot, verbose: true });
+            const c1 = String.fromCharCode(0x9b);
+            let status = 0;
+
+            await withServer(context, async (server) => {
+                status = (await send(server, "GET", "/a" + c1 + "b")).status;
+            });
+
+            // Node 22's parser refuses such a URL itself (400), and no handler sees it
+            const log = context.logged.join("\n");
+            assert.equal(log.indexOf(c1), -1, log);
+            if (status !== 400) {
+                assert.includes(log, "[http] GET /a?b " + status);
+            }
         });
     });
 

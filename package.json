@@ -27,6 +27,7 @@
         "cleanBuild": "npm run clean && npm run rebuild && npm run readme-link-check",
         "docs": "npm run docs-core && npm run docs-chai",
         "docs-reporter-images": "node docs/scripts/genReporterImages.js",
+        "docs-tour-images": "node docs/scripts/genTourImages.js",
         "docs-core": "cd core && npm run docs",
         "docs-chai": "cd shim/chai && npm run docs",
         "lint": "grunt lint lint-fix",
@@ -64,7 +65,7 @@
         "node": ">= 0.8.0"
     },
     "dependencies": {
-        "@nevware21/ts-utils": ">= 0.16.0 < 2.x"
+        "@nevware21/ts-utils": ">= 0.20.1 < 2.x"
     },
     "devDependencies": {
         "@istanbuljs/nyc-config-typescript": "^1.0.2",
