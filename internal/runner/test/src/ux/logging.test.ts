@@ -183,6 +183,33 @@ describe("ux logging", () => {
             logging.queueLog("log", "four");
             assert.equal(frames.length, 1, "a new frame once the last one has run");
         });
+
+        it("should draw an entry kept to the page without sending it to the server", async () => {
+            logging.queueLog("error", "only here", true);
+            logging.queueLog("warn", "everywhere");
+
+            assert.deepEqual(logDomQueue, [{ level: "error", message: "only here" }, { level: "warn", message: "everywhere" }]);
+            assert.deepEqual(logSendQueue, [{ level: "warn", message: "everywhere" }]);
+            assert.equal(frames.length, 1);
+
+            _drainFrames();
+            assert.deepEqual(_lines(), ["log-line log-error | [error] only here", "log-line log-warn | [warn] everywhere"]);
+
+            await logging.flushLogsNow();
+            assert.equal(fetchCalls.length, 1);
+            assert.deepEqual(fetchCalls[0].entries, [{ level: "warn", message: "everywhere" }]);
+        });
+
+        it("should send nothing, then or after the debounce, for an entry kept to the page", async () => {
+            logging.queueLog("error", "only here", true);
+            assert.equal(logSendQueue.length, 0);
+
+            await _sleep(80);
+            assert.equal(fetchCalls.length, 0);
+
+            _drainFrames();
+            assert.deepEqual(_lines(), ["log-line log-error | [error] only here"]);
+        });
     });
 
     describe("the page flush", () => {
@@ -352,6 +379,31 @@ describe("ux logging", () => {
 
             assert.equal(fetchCalls.length, 2);
             assert.deepEqual(fetchCalls[1].entries, [{ level: "log", message: "found" }]);
+        });
+
+        it("should stay usable after a send that throws before it is made", async () => {
+            // A request that throws as it is made -- no `location` to resolve against -- rejected the
+            // flush chain, so every later drain was skipped and nothing logged afterwards was sent
+            const g = globalThis as any;
+            const location = g.location;
+            delete g.location;
+            try {
+                logging.queueLog("log", "lost");
+                await logging.flushLogsNow();
+            } finally {
+                g.location = location;
+            }
+
+            assert.equal(fetchCalls.length, 0, "it never got as far as a request");
+
+            logging.queueLog("log", "found");
+            await logging.flushLogsNow();
+            assert.deepEqual(fetchCalls.map((call) => call.entries), [ [{ level: "log", message: "found" }] ]);
+
+            logging.queueLog("log", "debounced");
+            await _sleep(120);
+            assert.equal(fetchCalls.length, 2, "the debounced send is scheduled again");
+            assert.deepEqual(fetchCalls[1].entries, [{ level: "log", message: "debounced" }]);
         });
     });
 

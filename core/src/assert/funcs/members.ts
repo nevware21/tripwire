@@ -6,7 +6,7 @@
  * Licensed under the MIT license.
  */
 
-import { arrForEach, arrFrom } from "@nevware21/ts-utils";
+import { arrEvery, arrForEach, arrFrom, STOP_ITERATION } from "@nevware21/ts-utils";
 import { _deepEqual } from "./equal";
 import { _getArrayLikeOrIterableSize, _isArrayLikeOrIterable, _iterateForEachItem } from "../internal/_isArrayLikeOrIterable";
 import { MsgSource } from "../../types/MsgSource";
@@ -62,7 +62,7 @@ function _hasSameMembers(actual: ArrayLikeOrSizedIterable<any>, expected: ArrayL
 
         if (!found) {
             result = false;
-            return -1;
+            return STOP_ITERATION;
         }
     });
 
@@ -105,7 +105,7 @@ function _hasSameDeepMembers(context: IScopeContext, actual: ArrayLikeOrSizedIte
 
         if (!found) {
             result = false;
-            return -1;
+            return STOP_ITERATION;
         }
     });
 
@@ -233,7 +233,7 @@ export function sameOrderedMembersFunc<R>(this: IAssertScope, expected: ArrayLik
     _iterateForEachItem(value, (actItem, index) => {
         if (actItem !== expectedArray[index]) {
             result = false;
-            return -1;
+            return STOP_ITERATION;
         }
     });
 
@@ -281,7 +281,7 @@ export function sameDeepOrderedMembersFunc<R>(this: IAssertScope, expected: Arra
     _iterateForEachItem(value, (actItem, index) => {
         if (!_deepEqual(actItem, expectedArray[index], false, context)) {
             result = false;
-            return -1;
+            return STOP_ITERATION;
         }
     });
 
@@ -343,7 +343,7 @@ export function includeMembersFunc<R>(this: IAssertScope, expected: ArrayLikeOrS
 
         if (!found) {
             result = false;
-            return -1;
+            return STOP_ITERATION;
         }
     });
 
@@ -393,21 +393,10 @@ export function includeOrderedMembersFunc<R>(this: IAssertScope, expected: Array
 
     // Check if all expected members are present (with strict equality)
     for (let lp = 0; lp <= valueLen - expectedLen; lp++) {
-        if (valueArray[lp] === expectedArray[0]) {
-            let match = true;
-
-            // Check for match starting at this position
-            arrForEach(expectedArray, (expItem, idx) => {
-                if (valueArray[lp + idx] !== expItem) {
-                    match = false;
-                    return -1; // Stop iteration
-                }
-            });
-
-            if (match) {
-                result = true;
-                break;
-            }
+        // Check for match starting at this position
+        if (valueArray[lp] === expectedArray[0] && arrEvery(expectedArray, (expItem, idx) => valueArray[lp + idx] === expItem)) {
+            result = true;
+            break;
         }
     }
 
@@ -464,7 +453,7 @@ export function includeDeepMembersFunc<R>(this: IAssertScope, expected: ArrayLik
 
         if (!found) {
             result = false;
-            return -1; // Stop iteration
+            return STOP_ITERATION; // Stop iteration
         }
     });
 
@@ -511,17 +500,8 @@ export function includeDeepOrderedMembersFunc<R>(this: IAssertScope, expected: A
 
         // Check if all expected members are present (with deep equality)
         for (let lp = 0; lp <= valueLen - expLen; lp++) {
-            let match = true;
-
             // Check for match starting at this position
-            arrForEach(expectedArray, (expItem, idx) => {
-                if (!_deepEqual(valueArray[lp + idx], expItem, false, context)) {
-                    match = false;
-                    return -1; // Stop iteration
-                }
-            });
-
-            if (match) {
+            if (arrEvery(expectedArray, (expItem, idx) => _deepEqual(valueArray[lp + idx], expItem, false, context))) {
                 result = true;
                 break;
             }
@@ -565,16 +545,8 @@ export function startsWithMembersFunc<R>(this: IAssertScope, expected: ArrayLike
         let valueArray = arrFrom(value);
         let expectedArray: any[] = arrFrom(expected);
 
-        // Assume a match until proven otherwise
-        result = true;
-
         // Check if the sequence matches from the start
-        arrForEach(expectedArray, (expItem, i) => {
-            if (valueArray[i] !== expItem) {
-                result = false;
-                return -1; // Stop iteration
-            }
-        });
+        result = arrEvery(expectedArray, (expItem, i) => valueArray[i] === expItem);
     }
 
     context.eval(result, evalMsg || "expected {value} to start with members {expected}");
@@ -613,16 +585,8 @@ export function startsWithDeepMembersFunc<R>(this: IAssertScope, expected: Array
         let valueArray = arrFrom(value);
         let expectedArray = arrFrom(expected);
 
-        // Assume a match until proven otherwise
-        result = true;
-
         // Check if the sequence matches from the start
-        arrForEach(expectedArray, (expItem, i) => {
-            if (!_deepEqual(valueArray[i], expItem, false, context)) {
-                result = false;
-                return -1; // Stop iteration
-            }
-        });
+        result = arrEvery(expectedArray, (expItem, i) => _deepEqual(valueArray[i], expItem, false, context));
     }
 
     context.eval(result, evalMsg || "expected {value} to start with deep members {expected}");
@@ -663,17 +627,9 @@ export function endsWithMembersFunc<R>(this: IAssertScope, expected: ArrayLikeOr
         let valueLen = valueArray.length;
         let expectedLen = expectedArray.length;
 
-        // Assume a match until proven otherwise
-        result = true;
-
         // Check if the sequence matches from the end with strict equality
         let offset = valueLen - expectedLen;
-        arrForEach(expectedArray, (expItem, i) => {
-            if (valueArray[offset + i] !== expItem) {
-                result = false;
-                return -1; // Stop iteration
-            }
-        });
+        result = arrEvery(expectedArray, (expItem, i) => valueArray[offset + i] === expItem);
     }
 
     context.eval(result, evalMsg || "expected {value} to end with members {expected}");
@@ -712,17 +668,9 @@ export function endsWithDeepMembersFunc<R>(this: IAssertScope, expected: ArrayLi
         let valueArray = arrFrom(value);
         let expectedArray = arrFrom(expected);
 
-        // Assume a match until proven otherwise
-        result = true;
-
-        // Check if the sequence matches from the end with strict equality
+        // Check if the sequence matches from the end with deep equality
         let offset = valueArray.length - expectedArray.length;
-        arrForEach(expectedArray, (expItem, i) => {
-            if (!_deepEqual(valueArray[offset + i], expItem, false, context)) {
-                result = false;
-                return -1; // Stop iteration
-            }
-        });
+        result = arrEvery(expectedArray, (expItem, i) => _deepEqual(valueArray[offset + i], expItem, false, context));
     }
 
     context.eval(result, evalMsg || "expected {value} to end with deep members {expected}");

@@ -38,8 +38,8 @@ export function createBailListener(): any {
              * Deliberately only tests. A failing lifecycle hook does not bail the run: a failed
              * `beforeAll`/`afterAll` stops the suite whose setup/teardown broke, is recorded on
              * the run summary, and the run carries on with the sibling suites -- one suite's
-             * fixtures say nothing about the next one's. Promoting hook failures to a run failure
-             * is `--fail-on-hook`'s job, and it is a separate switch precisely so that "stop at
+             * fixtures say nothing about the next one's. Failing the run on them, as it does once it is
+             * over, is `--fail-on-hook`'s job, a separate switch precisely so that "stop at
              * the first failing test" and "treat a broken hook as a build failure" stay
              * independent of each other.
              */

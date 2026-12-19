@@ -292,9 +292,9 @@ A hook that throws or times out is recorded on the run summary as an `IHookFailu
   sibling suites carry on, and `run()` still **resolves** rather than rejects
 
 See [Test Execution Flow](https://nevware21.github.io/tripwire/test-execution-flow.html#hook-failure-handling) for the
-full behavior, and the CLI's `--fail-on-hook` in
-[Test Runner, CLI & Configuration](https://nevware21.github.io/tripwire/test-runner.html#hook-failures) for turning hook
-failures into a failed run.
+full behavior, and
+[Test Runner, CLI & Configuration](https://nevware21.github.io/tripwire/test-runner.html#hook-failures) for how the CLI
+fails the run on a hook failure, and `--no-fail-on-hook`, with which it only warns of one.
 
 ### Test Runner
 
@@ -412,10 +412,12 @@ interface IDoneFn {
     fail(error?: any): void;
 }
 
+// As in Mocha, a promise `specDefinitions` returns is not waited for: the suite holds what the
+// callback declares before it returns
 interface ISuiteDefinitionFn {
-    (description: string, specDefinitions: SuiteFn): void | IPromise<void>;
-    only(description: string, specDefinitions: SuiteFn): void | IPromise<void>;
-    skip(description: string, specDefinitions: SuiteFn): void | IPromise<void>;
+    (description: string, specDefinitions: SuiteFn): void;
+    only(description: string, specDefinitions: SuiteFn): void;
+    skip(description: string, specDefinitions: SuiteFn): void;
 }
 
 interface ITestDefinitionFn {
@@ -460,7 +462,7 @@ interface ITestCase {
 // Execution outcome, obtained from the runner via runner.getTestResult(test)
 interface ITestResult {
     test: ITestCase;
-    status: TestStatus;
+    status: TestStatus;             // See "Test Statuses" in docs/test-execution-flow.md
     error?: Error;
     deferredErrors?: Error[];
     reason?: any;

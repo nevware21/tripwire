@@ -273,18 +273,32 @@ shapes, so these lines usually carry over unchanged:
 | `expect(fn).toThrowError(...)` | `expect(fn).toThrowError(...)` | Alias, as in Jest |
 | `expect(fn).not.toThrow()` | `expect(fn).to.not.throw()` | `assert.doesNotThrow(fn)` |
 | `await expect(p).resolves.toBe(v)` | ❌ no equivalent | `await` the promise, then assert the value: `const value = await p; expect(value).to.strictly.equal(v);` |
-| `await expect(p).rejects.toThrow()` | ❌ no equivalent | Tripwire does not currently provide a direct equivalent for asserting Promise rejections; use `async`/`await` with `try`/`catch` and normal assertions on the caught error, calling `assert.fail("expected rejection")` after the `await` so a resolution fails the test |
+| `await expect(p).rejects.toThrow()` | `await assert.rejects(p)` | Since 0.2.0, with the same error matching as `throws`: `assert.rejects(p, TypeError)`, `assert.rejects(p, /not found/)` or both, `assert.rejects(p, NotFoundError, /not found/)`. Takes a promise, or a function that returns one, and must be awaited or returned. An assertion on the rejection's value itself (`rejects.toBe(v)`, `rejects.toEqual(v)`) still takes a `try`/`catch` |
+| `await expect(p).resolves.not.toThrow()` | `await assert.doesNotReject(p)` | Since 0.2.0. Also takes the same error matching, to fail only on a matching rejection |
 
 ```ts
-// rejects.toThrow(/not found/) becomes:
+// Two Jest checks, rejects.toThrow(NotFoundError) and rejects.toThrow(/not found/), make one call:
 it("rejects a missing id", async () => {
+    await assert.rejects(repo.load("missing"), NotFoundError, /not found/);
+});
+
+// rejects.toBe("missing") -- an assertion on the rejection's value -- takes a try/catch, and an
+// assert.fail outside it, so that a promise that resolves fails the test:
+it("rejects with the missing id", async () => {
+    let rejected = false;
+    let reason: any;
     try {
         await repo.load("missing");
-        assert.fail("expected load() to reject");
     } catch (e) {
-        expect(e).to.be.instanceOf(NotFoundError);
-        expect((e as Error).message).to.match(/not found/);
+        rejected = true;
+        reason = e;
     }
+
+    if (!rejected) {
+        assert.fail("expected load() to reject");
+    }
+
+    expect(reason).to.strictly.equal("missing");
 });
 ```
 
@@ -317,6 +331,7 @@ Jest flags with a tripwire equivalent:
 | `--coverage`, `--collectCoverage` | `--coverage` | **Browser and worker targets** (Puppeteer launches). For `node`, wrap the run: `nyc tripwire ...` |
 | `--coverageReporters <names>` | `--coverage-reporter <name>` | `nyc` reporter names: `text`, `html`, `lcov`, ... Repeatable/comma-separated |
 | `--collectCoverageFrom <glob>` | `--coverage-src <glob>` | Where your sources live, so unimported files are still reported (default `src/**/*.ts`) |
+| `--coverageDirectory <dir>` | `--coverage-dir <path>` | Browser and worker targets, with a folder per target in it (default `coverage`) |
 | `--env <jsdom\|node>`, `--testEnvironment` | `--target <node\|browser\|worker>` | `jsdom` → `browser` (a real browser, see section 8). Tripwire also accepts `--env` as an alias of `--target`, but only with those three values -- `--env jsdom` is rejected |
 | `--reporters <name>` | `--reporter <name>` | Built-in names: `spec` (default), `dot`, `tap`, `json`, `json-stream`, `min`, `list`, `progress`, `landing`, `nyan`, `doc`, `markdown`, `xunit`, `cargo`; or a custom module (`node` target). Repeatable |
 | `--json` | `--reporter json` | Written to stdout; there is no `--outputFile` |
@@ -334,7 +349,7 @@ full list:
 | `--browser-launch <puppeteer\|open\|manual>` | Headless, your own browser, or a printed URL for any browser or device |
 | `--project <tsconfig>`, `-p` | Which tsconfig compiles the tests (replaces `ts-jest`'s `tsconfig` option) |
 | `--type-check`, `--strict-type-check` | Fail the run on type errors (`ts-jest` did this by default; tripwire does not) |
-| `--fail-on-hook` | Fail the run when a lifecycle hook fails -- see section 8 |
+| `--no-fail-on-hook` | Only warn when a lifecycle hook fails, where by default that fails the run as it does under Jest -- see section 8 |
 | `--trace` | Print each test *and assertion* as it executes |
 | `--slow <ms>`, `--retries <n>` | Slow-test threshold and retry count for the whole run |
 
@@ -394,7 +409,6 @@ module.exports = {
     // ...but the hooks in setupFilesAfterEach move to a test file the glob matches (section 3)
     "timeout": 10000,
     "bail": true,
-    "failOnHook": true,
     "reporters": ["spec"],
     "coverage": true,
     "coverageSrc": ["src/**/*.ts"],
@@ -419,9 +433,10 @@ Field mapping:
 | `collectCoverage` | `coverage` | Browser/worker targets; `nyc` for node |
 | `collectCoverageFrom` | `coverageSrc` | |
 | `coverageReporters` | `coverageReporters` | `nyc` reporter names |
-| `coverageDirectory` | *(none)* | Always `coverage/<target>/` |
+| `coverageDirectory` | `coverageDir` | Browser/worker targets, with a folder per target in it; `nyc`'s `report-dir` for node |
 | `coverageThreshold` | *(none)* | Enforce with `nyc check-coverage` on the written `coverage-final.json` |
-| `coveragePathIgnorePatterns`, `coverageProvider` | *(none)* | |
+| `coveragePathIgnorePatterns` | `coverageExclude` | Globs, not regexes. Browser/worker targets; `nyc`'s `exclude` for node |
+| `coverageProvider` | *(none)* | |
 | `testEnvironment` | `target` | `"jsdom"` → `"browser"` (a real browser), `"node"` → `"node"`. `jsdom` *on the node target* is still possible as a preload: `"require": ["jsdom-global/register"]` |
 | `testEnvironmentOptions` | *(none)* | |
 | `setupFiles` | `require` | Preloaded before the suite. **Browser/worker: file paths only** (`./test/setup.ts`), not package names |
@@ -505,13 +520,13 @@ command line; the config fields are simply not read.
    embedded HTTP server and executed in headless Chrome via Puppeteer (installed in the project
    being tested), so `window`, `document`, `fetch`, `localStorage` and layout are the real thing
    -- which also means a test that used jsdom's gaps (no layout, no `fetch`) as a feature now
-   behaves differently. Node-only APIs (`fs`, `process`) are unavailable there; guard shared
-   files. The `worker` target is a Web Worker with no DOM at all.
-7. **Hook failures do not fail the run by default.** Jest fails every test in a `describe`
-   whose `beforeAll` threw. Tripwire stops that suite, records the hook failure separately, and
-   reports the suite's tests as **skipped** -- the exit code reflects test results alone. Add
-   [`--fail-on-hook`](../test-runner.md#hook-failures) (`"failOnHook": true`) to restore Jest's
-   "a broken hook fails the build" behaviour; recommended in CI.
+   behaves differently. Node's modules (`fs`, `path`) are unavailable there, and `process` is a small
+   stand-in; guard shared files. The `worker` target is a Web Worker with no DOM at all.
+7. **A broken hook is counted apart from the tests.** Jest fails every test in a `describe`
+   whose `beforeAll` threw. Tripwire stops that suite, reports its tests as **skipped** and lists the
+   hook on its own beneath the run's summary. The run fails either way;
+   [`--no-fail-on-hook`](../test-runner.md#hook-failures) (`"failOnHook": false`) has it warned of
+   instead.
 8. **Watch mode has no key menu.** `--watch` re-runs the matched suite whenever a matched file
    (or, on `node`, anything it transitively requires) changes; there is no `p`/`t` prompt to
    narrow the run. The interactive replacement is the browser runner page
@@ -577,7 +592,9 @@ no equivalent, exactly as their `jest.*` counterparts do not. The differences:
 | `coverage.enabled` | `coverage` | Browser/worker; `nyc` for node |
 | `coverage.include` | `coverageSrc` | |
 | `coverage.reporter` | `coverageReporters` | |
-| `coverage.thresholds`, `coverage.provider`, `coverage.reportsDirectory` | *(none)* | |
+| `coverage.exclude` | `coverageExclude` | |
+| `coverage.reportsDirectory` | `coverageDir` | With a folder per target in it |
+| `coverage.thresholds`, `coverage.provider` | *(none)* | |
 | `watch` | `watch` | |
 | `alias` / `resolve.alias` | *(none)* | No module aliasing |
 | `pool`, `poolOptions`, `isolate`, `fileParallelism`, `maxConcurrency` | *(none)* | Single process, shared module registry |
@@ -611,7 +628,9 @@ Deterministic order, safe to follow step by step (by a person or an agent):
    `vi.spyOn`, `vi.useFakeTimers`, `toMatchSnapshot`, `toMatchInlineSnapshot`,
    `toHaveBeenCalled`, `expect.any(`, `expect.objectContaining(`, `expect.assertions(`, `.resolves.`,
    `.rejects.` -- this is the list of tests that need redesign (sections 4.5, 4.6, 7), so size
-   the work before touching matchers.
+   the work before touching matchers. `.rejects.toThrow` and `.resolves.not.toThrow` match the
+   `grep` but are not redesign work: they become `assert.rejects` and `assert.doesNotReject`
+   (section 4.5).
 8. Decide the TypeScript staging from section 2. **File by file**: keep `@types/jest`, add
    `import { describe, it, expect } from "@nevware21/tripwire"` to each file as you convert it.
    **All at once**: `npm uninstall jest @types/jest ts-jest` (`vitest` and its `@vitest/*`
@@ -625,8 +644,8 @@ Deterministic order, safe to follow step by step (by a person or an agent):
 10. Run the suite. Fix any `Unsupported option: --x` from step 3, any `Invalid value for --timeout`
     from a leftover `-t`, and any `deep.equal` failure on an object with `undefined` fields
     (section 8, item 4).
-11. Add `--fail-on-hook` (or `"failOnHook": true`) to the CI script, and `--type-check` (plus
-    `--strict-type-check`) if `ts-jest` used to type-check for you.
+11. Add `--type-check` (plus `--strict-type-check`) to the CI script if `ts-jest` used to type-check
+    for you.
 12. If the suite used `testEnvironment: "jsdom"` or `environment: "happy-dom"`, add
     `--target browser` to the script (and `puppeteer` to devDependencies). Guard any node-only
     API the shared test files touch.
@@ -713,7 +732,7 @@ of those claims against the code.
     "--forceExit": null,
     "--logHeapUsage": null,
     "--coverageThreshold": null,
-    "--coverageDirectory": null,
+    "--coverageDirectory": "--coverage-dir (browser and worker targets, with a folder per target in it)",
     "--clearMocks": null,
     "--resetMocks": null,
     "--restoreMocks": null,
@@ -745,9 +764,9 @@ of those claims against the code.
     "collectCoverage": "coverage (browser and worker targets; nyc for node)",
     "collectCoverageFrom": "coverageSrc",
     "coverageReporters": "coverageReporters",
-    "coverageDirectory": null,
+    "coverageDirectory": "coverageDir (browser and worker targets, with a folder per target in it)",
     "coverageThreshold": null,
-    "coveragePathIgnorePatterns": null,
+    "coveragePathIgnorePatterns": "coverageExclude (globs, not regexes; browser and worker targets)",
     "coverageProvider": null,
     "testEnvironment": "target (jsdom -> browser, node -> node); or keep jsdom on the node target with require: [\"jsdom-global/register\"]",
     "testEnvironmentOptions": null,
@@ -814,9 +833,10 @@ of those claims against the code.
     "test.coverage.enabled": "coverage (browser and worker targets; nyc for node)",
     "test.coverage.include": "coverageSrc",
     "test.coverage.reporter": "coverageReporters",
+    "test.coverage.exclude": "coverageExclude",
     "test.coverage.thresholds": null,
     "test.coverage.provider": null,
-    "test.coverage.reportsDirectory": null,
+    "test.coverage.reportsDirectory": "coverageDir (with a folder per target in it)",
     "test.watch": "watch",
     "test.alias": null,
     "resolve.alias": null,
@@ -871,7 +891,8 @@ of those claims against the code.
     "toThrowError": "expect(fn).toThrowError()",
     "not.toThrow": "expect(fn).to.not.throw()",
     "resolves": null,
-    "rejects": null,
+    "rejects": "await assert.rejects(p, errorLike?, msgMatch?)",
+    "resolves.not.toThrow": "await assert.doesNotReject(p)",
     "toHaveBeenCalled": null,
     "toHaveBeenCalledTimes": null,
     "toHaveBeenCalledWith": null,
@@ -900,11 +921,11 @@ of those claims against the code.
     "toMatchObject": "deep.include checks each key of the subset with deep equality on the whole nested value; it is not a recursive subset match",
     "toHaveProperty(path, value)": "array paths ([\"a\", \"b\"]) are not accepted; join them with a dot",
     "resolves": "await the promise and assert on the value",
-    "rejects": "await in try/catch, assert on the caught error, and call assert.fail after the await so a resolution fails the test",
+    "rejects": "since 0.2.0: errorLike and msgMatch match as throws' do (an Error class, a message string or RegExp, or a class and a message); p is a promise or a function returning one; await or return the call. rejects.toBe / rejects.toEqual on the rejection's value still need a try/catch, with assert.fail outside it so a resolution fails the test",
     "expect.extend": "addAssertInstFunc / addAssertInstFuncDefs from @nevware21/tripwire add chain words; see docs/expression-adapter.md#creating-custom-assertions",
     "assertStyleEquivalents": "every mapped matcher also has an assert.* form (strictEqual, deepEqual, deepStrictEqual, notDeepStrictEqual, isTrue, isNull, isUndefined, isDefined, isNaN, isAbove, isAtLeast, isBelow, isAtMost, closeTo, match, includes, lengthOf, hasProperty, nestedProperty, isInstanceOf, includeMembers, throws, doesNotThrow)"
   },
-  "matchersUnsupported": ["resolves", "rejects", "toHaveBeenCalled", "toHaveBeenCalledTimes", "toHaveBeenCalledWith", "toHaveBeenLastCalledWith", "toHaveBeenNthCalledWith", "toHaveReturned", "toHaveReturnedWith", "toMatchSnapshot", "toMatchInlineSnapshot", "toThrowErrorMatchingSnapshot", "toSatisfy", "expect.any", "expect.anything", "expect.stringContaining", "expect.stringMatching", "expect.objectContaining", "expect.closeTo", "expect.assertions", "expect.hasAssertions"],
+  "matchersUnsupported": ["resolves", "toHaveBeenCalled", "toHaveBeenCalledTimes", "toHaveBeenCalledWith", "toHaveBeenLastCalledWith", "toHaveBeenNthCalledWith", "toHaveReturned", "toHaveReturnedWith", "toMatchSnapshot", "toMatchInlineSnapshot", "toThrowErrorMatchingSnapshot", "toSatisfy", "expect.any", "expect.anything", "expect.stringContaining", "expect.stringMatching", "expect.objectContaining", "expect.closeTo", "expect.assertions", "expect.hasAssertions"],
   "suiteApi": {
     "describe": "describe",
     "it": "it",
@@ -964,7 +985,7 @@ of those claims against the code.
     "deep.equal does not ignore undefined-valued properties the way toEqual did",
     "one process and one module registry: module state and process.env edits are shared across test files",
     "--target browser is a real browser via puppeteer, not jsdom; the worker target is a Web Worker with no DOM",
-    "hook failures are non-fatal unless --fail-on-hook is set; a suite whose beforeAll threw is reported as skipped",
+    "a suite whose beforeAll threw is reported as skipped, and the hook is listed on its own; it fails the run unless --no-fail-on-hook is set",
     "--watch re-runs on change but has no key menu; the interactive browser page filters by a scope box",
     "a run that matches no tests always exits non-zero",
     "type checking of .ts test files is opt-in via --type-check, where ts-jest checked by default",

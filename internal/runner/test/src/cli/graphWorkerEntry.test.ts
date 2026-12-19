@@ -51,10 +51,10 @@ describe("cli graph worker entry", function () {
 
         // Its own tripwire package, as in core's own suite, so the graph's runtime is this small file
         write("package.json", JSON.stringify({ name: "@nevware21/tripwire", version: "0.0.0" }));
-        write("tsconfig.json", JSON.stringify({ compilerOptions: { target: "es2018", module: "commonjs", types: [], lib: [ "es2018" ] }, include: [ "src/**/*.ts", "test/**/*.ts" ] }));
+        write("tsconfig.json", JSON.stringify({ compilerOptions: { target: "es2018", module: "commonjs", types: [], lib: [ "es2018" ], baseUrl: ".", paths: { "@nevware21/tripwire": [ "src/index.ts" ] } }, include: [ "src/**/*.ts", "test/**/*.ts" ] }));
         write("src/index.ts", "export function it(name: string, fn: () => void): void {\n    fn();\n}\n");
         write("test/a.test.ts", "import { it } from \"@nevware21/tripwire\";\nit(\"runs\", () => {\n});\n");
-        write("test/builtin.test.ts", "import * as fs from \"fs\";\nexport const exists = fs.existsSync;\n");
+        write("test/typeError.test.ts", "export const count: number = \"not a number\";\n");
     });
 
     after(() => {
@@ -82,13 +82,13 @@ describe("cli graph worker entry", function () {
         assert.deepEqual(posted[0].graph.entryIds, [ path.join(project, "test/a.test.ts").split(path.sep).join("/") ]);
     });
 
-    it("posts a user error with its hints", () => {
-        runEntry([ path.join(project, "test/builtin.test.ts") ]);
+    it("posts a user error as one", () => {
+        runEntry([ path.join(project, "test/typeError.test.ts") ], true);
 
         assert.isFalse(posted[0].ok);
         assert.isTrue(posted[0].user);
-        assert.includes(posted[0].message, "Node builtin module 'fs' is not supported in browser/worker target");
-        assert.isTrue(posted[0].hints.length > 0);
+        assert.includes(posted[0].message, "TypeScript compile failed with 1 error(s)");
+        assert.isArray(posted[0].hints);
         assert.isString(posted[0].stack);
     });
 

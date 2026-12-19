@@ -17,7 +17,7 @@ import { loadConfig } from "../config/loader";
 import { ITripwireConfig } from "../interfaces/ITripwireConfig";
 import { IBrowserUiTheme } from "../ux/types/BrowserUiTheme";
 import { mergeBrowserThemes, parseBrowserTheme } from "../shared/browserTheme";
-import { asString, isArray, isString, strLower, strSplit, strStartsWith, strTrim } from "@nevware21/ts-utils";
+import { arrForEach, asString, isArray, isNullOrUndefined, isString, strIndexOf, strLower, strSplit, strStartsWith, strTrim } from "@nevware21/ts-utils";
 import { parseAllowedHost } from "../server/hostNames";
 import { REPORTER_NAMES } from "../reporters";
 import { _REPORTER_MODULE_PREFIX, _isReporterModuleSpec } from "../internal/reporterSpec";
@@ -49,6 +49,21 @@ function _validateReporter(value: string, where: string): string {
         _REPORTER_MODULE_PREFIX + "<package>).";
 }
 
+/** How long a page may be silent before the run gives up on it: as long as Karma's browserNoActivityTimeout. */
+const _DEFAULT_NO_ACTIVITY_TIMEOUT = 30000;
+
+/** A list setting of a config file, which may be given as a single value, without its unset entries. */
+function _asList(value: any): string[] {
+    const result: string[] = [];
+    arrForEach(isNullOrUndefined(value) ? [] : (isArray(value) ? value : [ value ]), (entry: any) => {
+        if (!isNullOrUndefined(entry) && strTrim(asString(entry))) {
+            result.push(asString(entry));
+        }
+    });
+
+    return result;
+}
+
 export function _isHelpArg(value: string) {
     return value === "-h" || value === "--help" || value === "help";
 }
@@ -65,7 +80,7 @@ export function _isHelpArg(value: string) {
  * @internal
  */
 export function _parseArgs(args: string[], config?: ITripwireConfig) {
-    if (!args.length || _isHelpArg(args[0])) {
+    if (args.length && _isHelpArg(args[0])) {
         return {
             help: true
         };
@@ -73,6 +88,14 @@ export function _parseArgs(args: string[], config?: ITripwireConfig) {
 
     // Load file-based config from cwd → root → home.  CLI flags override all.
     const fileConfig = config || loadConfig(process.cwd());
+
+    // No arguments at all run the test files the config file names, as `mocha` runs its .mocharc's, and
+    // ask for help only when it names none
+    if (!args.length && !(fileConfig.spec && fileConfig.spec.length)) {
+        return {
+            help: true
+        };
+    }
 
     // `compile` is the single piece of state behind --type-check / --transpile-only: they are
     // two spellings of one boolean, so each simply assigns it and the last flag on the command
@@ -105,13 +128,27 @@ export function _parseArgs(args: string[], config?: ITripwireConfig) {
     let retries = fileConfig.retries;
     let invert = fileConfig.invert || false;
     let bail = fileConfig.bail || false;
-    let failOnHook = fileConfig.failOnHook || false;
+    // On unless turned off, as in Mocha and Karma: a hook that failed is work that did not happen, and
+    // neither the pass nor the fail count shows it
+    let failOnHook = isNullOrUndefined(fileConfig.failOnHook) ? true : !!fileConfig.failOnHook;
     let trace = fileConfig.trace || false;
     let coverage = fileConfig.coverage || false;
     let coverageInstrumenter = fileConfig.coverageInstrumenter || "istanbul-lib-instrument";
     let erasedCoverageMode = fileConfig.erasedCoverageMode || "zero";
     const coverageReporters: string[] = (fileConfig.coverageReporters || []).slice();
     const coverageSrc: string[] = (fileConfig.coverageSrc || []).slice();
+    const coverageExclude: string[] = _asList(fileConfig.coverageExclude);
+    let coverageDir = fileConfig.coverageDir;
+    const browserArgs: string[] = _asList(fileConfig.browserArgs);
+    let browserNoActivityTimeout = _DEFAULT_NO_ACTIVITY_TIMEOUT;
+    if (!isNullOrUndefined(fileConfig.browserNoActivityTimeout)) {
+        browserNoActivityTimeout = Number(fileConfig.browserNoActivityTimeout);
+        if (isNaN(browserNoActivityTimeout) || browserNoActivityTimeout < 0) {
+            return {
+                error: "Invalid browserNoActivityTimeout value in the config file: " + fileConfig.browserNoActivityTimeout + " (expected milliseconds, or 0 for no limit)"
+            };
+        }
+    }
     let reporter: string[] = [];
     let reporterFromCli = false;
     // `reporters` (matching `coverageReporters`' plural convention) is the documented name;
@@ -499,6 +536,36 @@ export function _parseArgs(args: string[], config?: ITripwireConfig) {
             continue;
         }
 
+        if (value === "--coverage-exclude" || strStartsWith(value, "--coverage-exclude=")) {
+            const consumed = _consumeValue("coverage-exclude", value, lp);
+            if (consumed.error) {
+                return {
+                    error: consumed.error
+                };
+            }
+
+            arrForEach(strSplit(consumed.value || "", ","), (glob) => {
+                if (strTrim(glob)) {
+                    coverageExclude.push(strTrim(glob));
+                }
+            });
+            lp = consumed.nextIndex;
+            continue;
+        }
+
+        if (value === "--coverage-dir" || strStartsWith(value, "--coverage-dir=")) {
+            const consumed = _consumeValue("coverage-dir", value, lp);
+            if (consumed.error) {
+                return {
+                    error: consumed.error
+                };
+            }
+
+            coverageDir = consumed.value;
+            lp = consumed.nextIndex;
+            continue;
+        }
+
         if (value === "--reporter" || value.indexOf("--reporter=") === 0) {
             const consumed = _consumeValue("reporter", value, lp);
             if (consumed.error) {
@@ -673,6 +740,39 @@ export function _parseArgs(args: string[], config?: ITripwireConfig) {
             }
 
             browserLaunch = mode;
+            lp = consumed.nextIndex;
+            continue;
+        }
+
+        if (value === "--browser-arg" || strStartsWith(value, "--browser-arg=")) {
+            // What it is given is itself a flag, so it may start with a "-", as no other option's value may
+            const eqPos = strIndexOf(value, "=");
+            const flag = eqPos !== -1 ? value.substring(eqPos + 1) : args[++lp];
+            if (!flag || !strTrim(flag)) {
+                return {
+                    error: "Missing value for --browser-arg (eg. --browser-arg=--lang=de)"
+                };
+            }
+
+            browserArgs.push(flag);
+            continue;
+        }
+
+        if (value === "--browser-no-activity-timeout" || strStartsWith(value, "--browser-no-activity-timeout=")) {
+            const consumed = _consumeValue("browser-no-activity-timeout", value, lp);
+            if (consumed.error) {
+                return {
+                    error: consumed.error
+                };
+            }
+
+            browserNoActivityTimeout = Number(consumed.value);
+            if (isNaN(browserNoActivityTimeout) || browserNoActivityTimeout < 0) {
+                return {
+                    error: "Invalid value for --browser-no-activity-timeout: " + consumed.value + " (expected milliseconds, or 0 for no limit)"
+                };
+            }
+
             lp = consumed.nextIndex;
             continue;
         }
@@ -950,6 +1050,8 @@ export function _parseArgs(args: string[], config?: ITripwireConfig) {
         browserLaunch,
         browserStyle,
         browserTheme,
+        browserArgs,
+        browserNoActivityTimeout,
         uxProvider,
         compile: compile !== undefined ? compile : false,
         strictTypeCheck,
@@ -973,6 +1075,8 @@ export function _parseArgs(args: string[], config?: ITripwireConfig) {
         erasedCoverageMode,
         coverageReporters,
         coverageSrc,
+        coverageExclude,
+        coverageDir: coverageDir || undefined,
         reporter: reporter.length ? reporter : ["spec"],
         sourceMaps,
         showFiles,

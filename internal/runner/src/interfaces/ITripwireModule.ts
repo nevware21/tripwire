@@ -41,6 +41,7 @@ export interface ITripwireModule {
         addListener: (listener: any) => void;
         run: () => IPromise<void>;
         getResults: () => ITestSummary;
+        uncaughtError: (error: any) => boolean;
     };
 
     createNotifyMgr: (parent?: INotificationManager | null) => INotificationManager;

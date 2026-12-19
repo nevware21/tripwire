@@ -7,9 +7,11 @@
  */
 
 import "../support/textImports";
+import * as vm from "vm";
 import { assert } from "@nevware21/tripwire";
+import { objGetPrototypeOf, objHasOwnProperty } from "@nevware21/ts-utils";
 import { BROWSER_NARROW_WIDTH, BROWSER_SHORT_HEIGHT } from "../../../src/shared/browserTheme";
-import { createBrowserRunnerHtml, createFsDirListingHtml, createHelpHtml } from "../../../src/ux/browser/ui/resources";
+import { createBrowserRunnerHtml, createFsDirListingHtml, createHelpHtml, createTestFrameHtml } from "../../../src/ux/browser/ui/resources";
 import { stubElement } from "../support/uxDom";
 
 /**
@@ -280,6 +282,22 @@ describe("ux resources", () => {
             assert.includes(menu, ">Help<span class=\"sr-only\"> (opens in a new tab)</span><span class=\"menu-hint\" aria-hidden=\"true\">&#8599;</span></a>",
                 "and with an arrow to everyone else");
             assert.includes(html, "a.menu-item {", "drawn as the menu's button entries are");
+        });
+    });
+
+    describe("createTestFrameHtml", () => {
+        it("creates the module registry with no prototype, before the module scripts that fill it load", () => {
+            const html = createTestFrameHtml("browser", "classic", [ "/test/a.js" ]);
+            const start = html.indexOf("<script>") + "<script>".length;
+            const end = html.indexOf("</script>", start);
+            const win: any = { addEventListener: () => {} };
+
+            vm.runInNewContext(html.substring(start, end), { window: win });
+            win.__tripwireDefine__("__proto__", "the factory");
+
+            assert.isNull(objGetPrototypeOf(win.__tripwireModules__), "the registry has no prototype");
+            assert.isTrue(objHasOwnProperty(win.__tripwireModules__, "__proto__"), "so an id is an entry, rather than the registry's prototype");
+            assert.isTrue(html.indexOf("<script src=\"/test/a.js\" defer></script>") > end, "the module scripts load after it");
         });
     });
 

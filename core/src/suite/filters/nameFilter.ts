@@ -6,6 +6,7 @@
  * Licensed under the MIT license.
  */
 
+import { arrSome, strIndexOf, strLower } from "@nevware21/ts-utils";
 import { ITestCase } from "../../interfaces/suite/ITestCase";
 import { ITestFilter } from "../interfaces/ITestFilter";
 import { ITestSuite } from "../interfaces/ITestSuite";
@@ -26,32 +27,14 @@ export function createSuiteNameFilter(names: string[], exactMatch: boolean = fal
             return false;
         }
 
-        const desc = exactMatch ? description : description.toLowerCase();
+        const desc = exactMatch ? description : strLower(description);
 
-        for (let i = 0; i < names.length; i++) {
-            const name = exactMatch ? names[i] : names[i].toLowerCase();
-            if (exactMatch) {
-                if (desc === name) {
-                    return true;
-                }
-            } else {
-                if (desc.indexOf(name) !== -1) {
-                    return true;
-                }
-            }
-        }
-
-        return false;
+        return arrSome(names, (name) => exactMatch ? desc === name : strIndexOf(desc, strLower(name)) !== -1);
     }
 
     // Helper to check if suite has any matching descendant suites
     function hasMatchingSuiteDescendant(suite: ITestSuite): boolean {
-        for (let i = 0; i < suite.suites.length; i++) {
-            if (nameMatches(suite.suites[i].description) || hasMatchingSuiteDescendant(suite.suites[i])) {
-                return true;
-            }
-        }
-        return false;
+        return arrSome(suite.suites, (child) => nameMatches(child.description) || hasMatchingSuiteDescendant(child));
     }
 
     return {
@@ -97,39 +80,14 @@ export function createTestNameFilter(names: string[], exactMatch: boolean = fals
             return false;
         }
 
-        const desc = exactMatch ? description : description.toLowerCase();
+        const desc = exactMatch ? description : strLower(description);
 
-        for (let i = 0; i < names.length; i++) {
-            const name = exactMatch ? names[i] : names[i].toLowerCase();
-            if (exactMatch) {
-                if (desc === name) {
-                    return true;
-                }
-            } else {
-                if (desc.indexOf(name) !== -1) {
-                    return true;
-                }
-            }
-        }
-
-        return false;
+        return arrSome(names, (name) => exactMatch ? desc === name : strIndexOf(desc, strLower(name)) !== -1);
     }
 
     // Helper to check if suite has any matching descendant tests
     function hasMatchingTestDescendant(suite: ITestSuite): boolean {
-        for (let i = 0; i < suite.tests.length; i++) {
-            if (nameMatches(suite.tests[i].description)) {
-                return true;
-            }
-        }
-
-        for (let i = 0; i < suite.suites.length; i++) {
-            if (hasMatchingTestDescendant(suite.suites[i])) {
-                return true;
-            }
-        }
-
-        return false;
+        return arrSome(suite.tests, (test) => nameMatches(test.description)) || arrSome(suite.suites, (child) => hasMatchingTestDescendant(child));
     }
 
     return {

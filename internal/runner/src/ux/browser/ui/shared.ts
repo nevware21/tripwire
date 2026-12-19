@@ -31,6 +31,9 @@ export interface SuiteNode {
     skipped: number;
     childSuiteCount: number;
     durationMs?: number;
+    // Set by the suite's own suiteDone, or as the run ends: until then a test of it may yet start, which
+    // `total` -- the tests started so far -- does not count, so the suite is still running
+    ended?: boolean;
 }
 
 export interface TestNode {
@@ -57,6 +60,8 @@ export interface AssertionEntry {
     errorText: string;
     expected?: string;
     actual?: string;
+    // What the failed assertion was doing, written from its error's props, for the Details fold
+    detail?: string;
 }
 
 export interface Selection {

@@ -15,8 +15,11 @@ import { createBailListener } from "../../../shared/bailListener";
 import { getSuitePartsFromNode, createAssertionLabel } from "../../../shared/suiteNames";
 import { addAssertionValues } from "../../../shared/assertionValues";
 import { collectSuiteAndTests, createEmptyDiscovery } from "../../../shared/discovery";
+import { failureFrames, failureMessage } from "../../../shared/failureStack";
+import { IProgress, SIGNAL_ALIVE, SIGNAL_LEFT, signalCli, trackProgress } from "../../../shared/liveness";
 import { runnerTimers } from "../../../shared/timers";
-import { resolveUrl, safeToString } from "./utils";
+import { watchUncaught } from "../../../shared/uncaughtErrors";
+import { isOwnMessage, OWN_ORIGIN, resolveUrl, safeToString } from "./utils";
 import { AUTO_FINISH } from "./dom";
 
 // Browser target only -- the worker target runs directly from the host page (see
@@ -28,7 +31,8 @@ import { AUTO_FINISH } from "./dom";
 let _frameStopRequested = false;
 
 function _postToParent(msg: any) {
-    window.parent.postMessage(msg, "*");
+    // To the runner's page alone: the results, their values and the log are no other site's to read
+    window.parent.postMessage(msg, OWN_ORIGIN);
 }
 
 /**
@@ -97,7 +101,19 @@ function _installFrameConsoleBridge() {
     }
 }
 
+// The run's own, which says which test is running: kept for a page that is left while one is
+var _progress: IProgress | null = null;
+
+/** An error nothing caught while no test was running, for the page's log: the CLI reports the run's own. */
+function _reportUncaught(error: any, isOver: boolean) {
+    if (isOver || !AUTO_FINISH) {
+        console.error(["An error was thrown that nothing caught, while no test was running: " + failureMessage(error)].concat(failureFrames(error)).join("\n"));
+    }
+}
+
 async function _runBrowserInFrame(payloadObj: any, selection: any) {
+    // Before the tests load, as what they leave running while they do can throw too
+    var uncaught = watchUncaught(window, _reportUncaught);
     var req = _createFrameRequire();
     var tripwire = req(payloadObj.tripwireModuleId);
     setTripwireGlobals(tripwire, window);
@@ -127,6 +143,12 @@ async function _runBrowserInFrame(payloadObj: any, selection: any) {
     }
 
     var runner = tripwire.createTestRunner(suite);
+    uncaught.attach(runner);
+
+    _progress = trackProgress(window, function() {
+        signalCli(SIGNAL_ALIVE);
+    });
+    runner.addListener(_progress.listener);
     var listenerEvents = (tripwire && (tripwire.eListenerEvent || tripwire.ListenerEvent)) || {
         Run: 0, Suite: 1, Test: 2, Hook: 3, Assertion: 4
     };
@@ -273,14 +295,29 @@ async function _runBrowserInFrame(payloadObj: any, selection: any) {
         scheduleTimeoutWith(runnerTimers, resolve, 0);
     });
 
+    uncaught.finish();
+
     // Istanbul-instrumented modules write their counters into this frame's own window
     // (the coverage variable name istanbul is configured with, see codecov/instrumenter.ts) --
     // read it out now, before the frame is torn down, same as the worker target already does.
     return { summary: runner.getResults(), coverage: (window as any).__coverage__ || null };
 }
 
+/**
+ * The tests' page is being left -- a test reloaded it, or sent it to another -- and the run with it, which
+ * would otherwise never be heard of again: the CLI, or the runner's page, is told.
+ */
+function _onFrameLeft(evt: any) {
+    // Not an event a test made up, nor, for the runner's page, one after the run
+    var running = _progress ? _progress.running() : "";
+    if (evt.isTrusted && !signalCli(SIGNAL_LEFT + running) && running) {
+        _postToParent({ kind: "runError", error: "The tests' page was reloaded, or left for another, while this was running: " + running });
+    }
+}
+
 export async function frameInitialize() {
     _installFrameConsoleBridge();
+    window.addEventListener("pagehide", _onFrameLeft);
 
     try {
         var response = await fetch(resolveUrl("/api/payload-browser"));
@@ -306,7 +343,8 @@ export async function frameInitialize() {
         _postToParent({ kind: "ready", discovery: discovery });
 
         window.addEventListener("message", function(evt: MessageEvent) {
-            if (!evt.data || !evt.data.kind) {
+            // Only the runner's page -- this frame's parent, on this origin -- may run or stop the tests
+            if (!isOwnMessage(evt, window.parent) || !evt.data || !evt.data.kind) {
                 return;
             }
 

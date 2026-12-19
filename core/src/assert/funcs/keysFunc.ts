@@ -6,7 +6,7 @@
  * Licensed under the MIT license.
  */
 
-import { arrForEach, arrFrom, arrSlice, isArray, isMapLike, isObject, isSetLike, isStrictNullOrUndefined, isString, objGetOwnPropertyDescriptor, objGetOwnPropertySymbols, objKeys } from "@nevware21/ts-utils";
+import { arrForEach, arrFrom, arrIndexOf, arrSlice, arrSome, isArray, isMapLike, isObject, isSetLike, isStrictNullOrUndefined, isString, objGetOwnPropertyDescriptor, objGetOwnPropertySymbols, objKeys } from "@nevware21/ts-utils";
 import { IAssertScope } from "../interface/IAssertScope";
 import { KeysFn } from "../interface/funcs/KeysFn";
 import { _deepEqual } from "./equal";
@@ -129,14 +129,7 @@ export function anyKeysFunc<R>(_scope: IAssertScope): KeysFn<R> {
             scope.fatal("expected at least one key to be provided {expectedKeys}");
         }
 
-        let found = false;
-        arrForEach(expectedKeys, (key) => {
-            if (valueKeys.indexOf(key) !== -1) {
-                // Found at least one key
-                found = true;
-                return -1;
-            }
-        });
+        const found = arrSome(expectedKeys, (key) => arrIndexOf(valueKeys, key) !== -1);
 
         context.set("expectedKeys", expectedKeys);
         context.set("valueKeys", valueKeys);
@@ -165,7 +158,7 @@ export function allKeysFunc<R>(_scope: IAssertScope): KeysFn<R> {
 
         let missingKeys: string[] = [];
         arrForEach(theKeys, (key) => {
-            if (valueKeys.indexOf(key) === -1) {
+            if (arrIndexOf(valueKeys, key) === -1) {
                 missingKeys.push(key);
             }
         });
@@ -227,20 +220,7 @@ export function anyDeepKeysFunc<R>(_scope: IAssertScope): KeysFn<R> {
             scope.fatal("expected at least one key to be provided {expectedKeys}");
         }
 
-        let found = false;
-        arrForEach(expectedKeys, (expKey) => {
-            arrForEach(valueKeys, (valKey) => {
-                if (_deepEqual(valKey, expKey, false, context)) {
-                    // Found at least one key using deep equality
-                    found = true;
-                    return -1;
-                }
-            });
-
-            if (found) {
-                return -1;
-            }
-        });
+        const found = arrSome(expectedKeys, (expKey) => arrSome(valueKeys, (valKey) => _deepEqual(valKey, expKey, false, context)));
 
         context.set("expectedKeys", expectedKeys);
         context.set("valueKeys", valueKeys);
@@ -302,15 +282,7 @@ export function allDeepKeysFunc<R>(_scope: IAssertScope): KeysFn<R> {
 
         let missingKeys: any[] = [];
         arrForEach(theKeys, (expKey) => {
-            let found = false;
-            arrForEach(valueKeys, (valKey) => {
-                if (_deepEqual(valKey, expKey, false, context)) {
-                    found = true;
-                    return -1;
-                }
-            });
-
-            if (!found) {
+            if (!arrSome(valueKeys, (valKey) => _deepEqual(valKey, expKey, false, context))) {
                 missingKeys.push(expKey);
             }
         });

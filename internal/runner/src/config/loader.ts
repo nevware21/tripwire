@@ -40,31 +40,28 @@ const CONFIG_FILE_NAMES = [
  */
 
 /**
- * Strips JSONC-style `// ...` and `/* ... *\/` comments from a JSON string
- * so that config files can include explanatory comments.
- *
- * NOTE: This is intentionally simple — it does not handle every edge case
- * (e.g. `//` inside a string value).  For full JSONC support users should
- * use a `.js` config file instead.
+ * Blanks the `// ...` and `/* ... *\/` comments of a JSON text, so that a config file can explain
+ * itself. A string is matched whole, so that neither the `//` of a URL nor the `/**\/` of a glob in one is
+ * taken for a comment, and what is blanked keeps its length and its line breaks, so that the position
+ * JSON.parse gives for a mistake is the file's own.
  */
 function _stripJsonComments(text: string): string {
-    // Remove block comments  /* ... */
-    let result = text.replace(/\/\*[\s\S]*?\*\//g, (match) => {
-        // Preserve newlines so line numbers stay accurate for error messages
-        return match.replace(/[^\n]/g, " ");
+    return text.replace(/"(?:[^"\\\n]|\\.)*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (match) => {
+        return match.charAt(0) === "\"" ? match : match.replace(/[^\r\n]/g, " ");
     });
+}
 
-    // Remove line comments // ...  (but not inside strings — basic heuristic)
-    result = result.replace(/\/\/[^\n]*/g, "");
+/** The text of a config file, without the byte order mark an editor may start it with. */
+function _readText(filePath: string): string {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename
+    const text = fs.readFileSync(filePath, "utf8");
 
-    return result;
+    return text.charCodeAt(0) === 0xFEFF ? text.substring(1) : text;
 }
 
 function _tryReadJson(filePath: string): ITripwireConfig | null {
     try {
-        // eslint-disable-next-line security/detect-non-literal-fs-filename
-        const text = fs.readFileSync(filePath, "utf8");
-        return JSON.parse(_stripJsonComments(text)) as ITripwireConfig;
+        return JSON.parse(_stripJsonComments(_readText(filePath))) as ITripwireConfig;
     } catch (e: any) {
         throw _userError(
             "Failed to parse tripwire config file '" + filePath + "': " +
@@ -95,10 +92,10 @@ function _loadFile(filePath: string): ITripwireConfig | null {
     const ext = path.extname(filePath).toLowerCase();
 
     if (ext === ".json" || ext === "" /* .tripwirerc */) {
-        // eslint-disable-next-line security/detect-non-literal-fs-filename
-        const text = fs.readFileSync(filePath, "utf8").trimStart();
-        // If the file starts with `{` treat it as JSON; otherwise try require().
-        if (text.charAt(0) === "{" || text.charAt(0) === "[") {
+        // If the file starts with `{`, after any comments, treat it as JSON; otherwise try require(). A
+        // .json file is JSON whatever it starts with: the error then says what is wrong with it.
+        const start = strTrim(_stripJsonComments(_readText(filePath))).charAt(0);
+        if (ext === ".json" || start === "{" || start === "[") {
             return _tryReadJson(filePath);
         }
         // Fall through to require() for RC files written as JS

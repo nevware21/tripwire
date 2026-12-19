@@ -506,7 +506,7 @@ describe("documentation drift guards", () => {
 
     /*
      * The Jest guide's block (§11) makes three kinds of claim an agent will act on without reading
-     * the prose: that a tripwire flag exists, that an `expect` chain exists, and that a suite-API
+     * the prose: that a tripwire flag exists, that an `expect` chain or `assert` function exists, and that a suite-API
      * name is exported. Each is pinned against the code here, as the Karma block's flags are. The
      * keys of its mapping objects are Jest's own names and are never checked against the parser --
      * except the ones mapped to `null`, which the guide says the CLI rejects, so they had better be.
@@ -673,6 +673,8 @@ describe("documentation drift guards", () => {
              * Each non-null matcherMapping value is `expect(x).<chain>(...)`. The chain words are
              * walked on a real instance without calling the terminator, so a renamed or removed
              * chain word (`strictly`, `nested`, `toThrow`) fails here rather than in a migrated suite.
+             * A matcher no chain has can map to an `assert` function instead, awaited for a promise's
+             * (`await assert.rejects(...)`): that function must exist.
              */
             const mapping = _readJestSummary().matcherMapping;
             const badForm: string[] = [];
@@ -685,6 +687,15 @@ describe("documentation drift guards", () => {
             for (let lp = 0; lp < jestNames.length; lp++) {
                 const form = mapping[jestNames[lp]];
                 if (form === null) {
+                    continue;
+                }
+
+                const assertFn = /^(?:await )?assert\.([A-Za-z]+)\(/.exec(form);
+                if (assertFn) {
+                    checked++;
+                    if (typeof (assert as any)[assertFn[1]] !== "function") {
+                        missing.push(jestNames[lp] + " -> " + form);
+                    }
                     continue;
                 }
 
@@ -701,9 +712,9 @@ describe("documentation drift guards", () => {
                 }
             }
 
-            assert.deepEqual(badForm, [], "not an expect(x).<chain>(...) form, so it cannot be checked: " + badForm.join(", "));
+            assert.deepEqual(badForm, [], "not an expect(x).<chain>(...) or assert.<name>(...) form, so it cannot be checked: " + badForm.join(", "));
             assert.isTrue(checked > 20, "expected many mapped matchers, found " + checked);
-            assert.deepEqual(missing, [], "mapped to a chain tripwire's expect does not have: " + missing.join(", "));
+            assert.deepEqual(missing, [], "mapped to a chain tripwire's expect, or an assert function, does not have: " + missing.join(", "));
         });
 
         it("should list as unsupported exactly the matchers it maps to null", () => {

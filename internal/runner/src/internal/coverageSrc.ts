@@ -6,6 +6,9 @@
  * Licensed under the MIT license.
  */
 
+import { _applyIgnoredFilePatterns } from "../execute/ignore";
+import { findMatchingFiles } from "./globMatcher";
+
 /**
  * Default glob for locating a project's own source files during `--coverage`.
  *
@@ -30,4 +33,13 @@ export function _coverageSrcPatterns(parsed: any): string[] {
     const configured = parsed && parsed.coverageSrc;
 
     return (configured && configured.length) ? configured : DEFAULT_COVERAGE_SRC;
+}
+
+/**
+ * The project's source files: those {@link _coverageSrcPatterns} matches, without those
+ * `--coverage-exclude` leaves out.
+ * @internal
+ */
+export function _findCoverageSources(parsed: any, cwd: string): string[] {
+    return _applyIgnoredFilePatterns(findMatchingFiles(_coverageSrcPatterns(parsed), cwd), cwd, (parsed && parsed.coverageExclude) || []);
 }

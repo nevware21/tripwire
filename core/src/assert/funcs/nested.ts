@@ -6,7 +6,7 @@
  * Licensed under the MIT license.
  */
 
-import { isArray, isObject, isString, isStrictNullOrUndefined, asString } from "@nevware21/ts-utils";
+import { isArray, isObject, isString, isStrictNullOrUndefined, asString, strIndexOf, strSubstring } from "@nevware21/ts-utils";
 import { IPropertyResultOp } from "../interface/ops/IPropertyResultOp";
 import { propertyResultOp } from "../ops/propertyResultOp";
 import { _deepEqual } from "./equal";
@@ -27,24 +27,24 @@ export function _parseNestedPath(value: string): string[] {
                 inEscape = true;
             } else if (ch === ".") {
                 // Dot indicates a new token
-                tokens.push(value.substring(0, lp-1));
-                value = value.substring(lp);
+                tokens.push(strSubstring(value, 0, lp-1));
+                value = strSubstring(value, lp);
                 valueLen = value.length;
                 lp = 0;
             } else if (ch === "[") {
                 // Array indexer
-                let endIdx = value.indexOf("]", lp);
+                let endIdx = strIndexOf(value, "]", lp);
                 if (endIdx !== -1) {
-                    let indexer = value.substring(lp, endIdx);
+                    let indexer = strSubstring(value, lp, endIdx);
                     if (lp > 1) {
-                        tokens.push(value.substring(0, lp-1));
+                        tokens.push(strSubstring(value, 0, lp-1));
                     }
 
                     tokens.push(indexer);
                     if (valueLen > endIdx + 1 && value[endIdx + 1] === ".") {
-                        value = value.substring(endIdx + 2);
+                        value = strSubstring(value, endIdx + 2);
                     } else {
-                        value = value.substring(endIdx + 1);
+                        value = strSubstring(value, endIdx + 1);
                     }
 
                     valueLen = value.length;
@@ -60,11 +60,11 @@ export function _parseNestedPath(value: string): string[] {
             // remove the escape character - build new string efficiently
             let parts: string[] = [];
             if (lp > 2) {
-                parts.push(value.substring(0, lp-2));
+                parts.push(strSubstring(value, 0, lp-2));
             }
             parts.push(ch);
             if (lp < valueLen) {
-                parts.push(value.substring(lp));
+                parts.push(strSubstring(value, lp));
             }
             value = parts.join("");
             valueLen = value.length;

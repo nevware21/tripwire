@@ -1,5 +1,22 @@
 # v0.2.0 (Unreleased)
 
+## Breaking Changes
+
+- **`@nevware21/tripwire-chai` loaded as a script needs `@nevware21/tripwire` loaded first.**
+  Through 0.1.8 the shim's `iife` and `umd` bundles carried their own copy of core; they now read it
+  from the `nevware21.tripwire` global that core's bundle defines, and without it the shim throws as
+  it loads (`TypeError: tripwire.createExprAdapter is not a function`). Its `dist/*/main` and
+  `dist/*/mod` entries no longer carry core either, and leave `@nevware21/ts-utils` to be loaded
+  beside them. With a bundler or in node nothing changes: core is installed with the shim as its
+  dependency. On a page, load core's bundle before the shim's:
+
+  ```html
+  <script src="node_modules/@nevware21/tripwire/bundle/es5/iife/tripwire.min.js"></script>
+  <script src="node_modules/@nevware21/tripwire-chai/bundle/es5/iife/tripwire-chai.min.js"></script>
+  ```
+
+  See [the shim's README](./shim/chai/README.md#browser-support).
+
 ## New Packages
 
 - **`@nevware21/tripwire-globals`** -- the opt-in way to use `describe`, `it`, the lifecycle
@@ -41,14 +58,19 @@
 - **`or(...clauses)`** passes when any clause passes: `expect(5).or(e => e.is.string(), e => e.is.number())`.
   Each clause is a function given a fresh instance for the same value, free of the outer chain's
   modifiers; clauses stop at the first that passes, and when all fail the message lists what each
-  reported. `expect(x).not.or(...)` negates the `or` as a whole. Clauses must be synchronous
-  (a clause returning a promise is an `AssertionFatal`), a clause's own failures are never
-  reported to assertion listeners or deferred onto the test -- only the combined verdict is -- and
-  an `AssertionFatal` or any non-assertion error from a clause propagates unchanged.
+  reported. `expect(x).not.or(...)` negates the `or` as a whole. A clause may be asynchronous:
+  once one returns a promise, `or` returns a promise of the instance (and is typed so whenever a
+  clause is typed as returning one), the clauses after it run once it settles, and the verdict
+  is the same as a synchronous `or`'s. A clause's own failures are never reported to assertion
+  listeners or deferred onto the test -- only the combined verdict is -- and an `AssertionFatal`
+  or any non-assertion error from a clause propagates unchanged.
 - **The expression adapter's documented argument forms now work.** `createExprAdapter("fn({0})")`
   passed `undefined` for the first argument -- the index was tested for truthiness, and zero is
-  not truthy -- and `{text}` was parsed as a (NaN) index rather than the literal string the docs
-  describe. `{N}` is positional, `{text}` is a literal, and a bare token is a context lookup.
+  not truthy -- and `{name}` was parsed as a (NaN) index, so it passed `undefined` too, rather than
+  the scope context's value the docs describe. `{N}` (a whole number) is positional, and any other
+  name, braced (`{expected}`) or bare (`expected`), is looked up in the scope context. The docs'
+  other reading of a braced name, as the literal string between the braces, is gone: it never
+  worked, and a literal can be passed as a positional argument.
 - **New core exports.** The public entry now exports the error classes (`TripwireError`,
   `AbortError`, `TimeoutError`, and the `*Constructor` / `I*Props` types for those and `SkipError`), the
   assertion-listener API (`IListener*`, `ListenerEvent`, `ListenerEventEnum`,
@@ -75,7 +97,9 @@
 
 - **A `tripwire` test-runner CLI**, shipped as the `bin` of `@nevware21/tripwire`. It discovers,
   type-checks, compiles and runs TypeScript test files with no `ts-node`/`mocha` layer in between.
-  See [`docs/test-runner.md`](./docs/test-runner.md) for every flag and config field.
+  See [`docs/test-runner.md`](./docs/test-runner.md) for every flag and config field. The CLI needs
+  Node.js 18 or later; the library itself still runs wherever 0.1.8 did, which is why `engines`
+  does not say so.
   - **Three targets:** `--target node` (default), `--target browser` and `--target worker`. The
     browser and worker targets are served by the runner's own loopback dev server -- test modules
     are compiled, bundled and served as real, individually-fetchable script resources -- and run
@@ -111,6 +135,9 @@
     target: each suite and test it has yet to start is skipped -- it never ran, so it is not a
     failure -- while the after hooks of what had started still run. Once the run is over the button
     reads Run Again, and the status line says the run's totals.
+  - **`?hold=1`** opens the page without starting a run: it loads the tests, says it is ready and
+    waits for Run, so the page can be looked at, or scoped, before there is any result. A run that
+    finishes on its own (`?autofinish=1`, as a puppeteer run is) ignores it.
   - **An Appearance panel**, from the ⋮ menu: a theme box you search (System, Light, Dark and Low
     light), color-blind safe colors (blue and orange in place of green and red, which red-green and
     blue-yellow color blindness tell apart) and a zoom from 50% to 300% that scales the page's own
@@ -178,23 +205,30 @@
     browser and worker targets build their reporters inside the page/worker. See
     [Custom reporters](./docs/reporters.md#custom-reporters).
   - **Filtering and control:** `--grep`/`--fgrep`/`--invert`, `--bail`, `--timeout`, `--slow`,
-    `--retries`, `--watch`.
+    `--retries`, `--watch`. A `.tripwirerc` naming the test files (`spec`) lets `tripwire` run with no
+    arguments at all. One pattern of several that matches no file is warned of.
   - **Coverage:** `--coverage`, with real per-module coverage on the browser and worker targets,
     not just node. `--coverage-src <glob>` (config: `coverageSrc`) says where the project's own
     sources live so files no test imported are still reported; it defaults to `src/**/*.ts`, which
     was previously hardcoded — for any other layout, coverage silently narrowed to whatever the
-    tests reached and reported a higher percentage than the truth.
+    tests reached and reported a higher percentage than the truth. `--coverage-exclude <glob>`
+    (`coverageExclude`) leaves source files out, and `--coverage-dir <path>` (`coverageDir`) says where
+    the coverage goes, so that two runs of one target, an ES5 and an ESNext build say, are kept apart for
+    a merge. `coverage-final.json` has the positions of the source files, as `nyc`'s has.
   - **A compile cache**, on by default, so running the same tests again over an unchanged tree
     compiles and type-checks nothing a second time -- on this repo's own suite the difference between
     9.3 s and 5.2 s. `--emit-cache` / `emitCache` records the identity of the whole program (every
     source file it used, its roots, the compiler version and options, and the lock files that decide
     how imports resolve) under `node_modules/.cache/tripwire`, never inside the project tree; while
     all of that is unchanged the previous run's output is reused and a clean type-check is not
-    repeated. Any change turns the whole cache over at once, which is deliberately coarse: a
-    whole-program emit can inline a `const enum` from another file or elide an import whose binding
-    turns out to be a type. Every node run prints a `Compile cache: reused | rebuilt | isolated`
-    line naming what changed when it rebuilt. Entries nothing has read for a week are swept, at most
-    once a day, so an edit-and-run loop cannot grow the directory without bound. Node target only.
+    repeated. A project file is compared by its text, and a file under `node_modules` by its size and
+    times, which costs far less than reading it; each set of roots a `--type-check-scope run` check
+    uses keeps a record of its own; and a Windows drive letter's case does not matter. Any change
+    turns the whole cache over at once, which is deliberately coarse: a whole-program emit can
+    inline a `const enum` from another file or elide an import whose binding turns out to be a
+    type. Every node run prints a `Compile cache: reused | rebuilt | isolated` line naming what
+    changed when it rebuilt. Entries nothing has read for a week are swept, at most once a day, so
+    an edit-and-run loop cannot grow the directory without bound. Node target only.
   - **`--type-check-scope run`** / `typeCheckScope` roots the type-check at the files the run
     matched -- those, everything they import, and anything declaring globals -- instead of the whole
     tsconfig project. Faster on a project far larger than one run, at the cost of what a green run
@@ -226,7 +260,24 @@
     `createFsDirListingHtml`, and an optional `createHelpHtml(style, theme)`; a provider without one
     has no help page, and the root listing no link to it.
   - **Configuration files** are discovered and merged, so the flags above can be set once per
-    project rather than repeated on every invocation.
+    project rather than repeated on every invocation. A JSON one may have comments, before its opening
+    brace too.
+  - **Tests are compiled to the `target` the tsconfig names, on every target**, so an ES5 project's run
+    as ES5 in the browser as well; with none it is `ES2018`. A config file's `tsconfig` object comes over
+    the project's, so one run can be compiled to ES5 without a tsconfig of its own. Modules are always
+    compiled to CommonJS, and a project whose own are not (`"moduleResolution": "bundler"` or
+    `"nodenext"`, `verbatimModuleSyntax`, `isolatedModules`) type-checks all the same.
+  - **Modules in the browser and the worker.** A test file's `require` finds what Node would, or what the
+    package gives a browser (the `browser` condition of its `exports`, or its `browser` field). Node's
+    own modules, one that is not installed and a native addon throw `Cannot find module` as they are
+    reached, so a guarded `require("fs")` does no harm. `process` is a global a test may replace.
+  - **`--browser-arg <flag>`** / `browserArgs` starts Chrome with a flag of yours, as
+    `--browser-arg=--lang=de`. When puppeteer has no Chrome, the run says how to install one.
+  - **A page that cannot finish ends the run, naming the test that was running.** That is one that gives
+    no sign of life for `--browser-no-activity-timeout` (`browserNoActivityTimeout`, 30 seconds unless
+    set), as in an endless loop, one that reloads or leaves for another address, and one that crashes or
+    is closed. See
+    [When the page cannot finish](./docs/test-runner.md#when-the-page-cannot-finish).
   - **`--bind-address <address>`** chooses the interface the dev server binds to, and the host
     every URL handed to a browser/worker/puppeteer instance is built from. The default stays
     `127.0.0.1` -- loopback only, so the server is not reachable from the network. Set it when the
@@ -250,18 +301,37 @@
     [A page reached by another name is refused](./docs/runner-troubleshooting.md#a-page-reached-by-another-name-is-refused).
     A POST -- a run's result, its log lines, an Appearance choice -- must also be JSON, which
     another site's page cannot send without the browser first asking this server (it never agrees),
-    and one that names the page it came from must come from a page this server served (415 and 403
-    otherwise). A result or a batch of log lines is kept only up to 512 MB, close to the longest
-    string node can hold: past that the run ends with `the run's result was not kept: it is longer
-    than 512 MB`, which the page repeats, and a log batch that long is replaced by one line saying
-    so. See
+    and one that names the page it came from must come from a page this server served, reached by
+    the name the POST was sent to or by one the run allows (415 and 403 otherwise; the runner prints
+    the page's name to allow, as a forwarder that passes requests on as sent to `localhost` needs).
+    The runner's page and its test frame post to and hear each other alone, on the page's origin,
+    so another site's page that frames either can neither start nor stop a run through it, nor read
+    the results, their values, the log or the coverage. The runner's page still starts its own run as
+    it opens, framed or not, and still runs inside a frame, such as an IDE's browser. A result or a
+    batch of log lines is kept only up to 512 MB, close to the longest string node can hold: past
+    that the run ends with `the run's result was not kept: it is longer than 512 MB`, which the page
+    repeats, and a log batch that long is replaced by one line saying so. See
     [A run's result or log lines were not kept](./docs/runner-troubleshooting.md#a-runs-result-or-log-lines-were-not-kept).
-  - `--fail-on-hook` fails the run when a lifecycle hook throws or times out. Hook failures are
-    recorded on the run summary and reported either way -- previously a failing `before`/`after`
-    hook could leave no trace in the pass/fail counts at all, since it belongs to no test.
+  - **A lifecycle hook that throws or times out fails the run**, as in Mocha, even when every test
+    passed: it belongs to no test, so each is reported on its own beneath the run's summary.
+    `--no-fail-on-hook`, or `"failOnHook": false` in a config file, only warns of it.
+  - **An error nothing catches fails the test or hook that is running**, on every target, and the run goes
+    on. One that a timer or a listener throws while none is running fails the run, listed with the test it
+    came after. `ITestRunner.uncaughtError()` gives a runner of your own such an error, and
+    `ITestSummary.uncaughtErrors` lists those that belong to no test. See
+    [Errors nothing catches](./docs/test-runner.md#errors-nothing-catches).
+  - **A failure is shown where the test file has it**: its stack names the lines of the `.ts` file on every
+    target, with a source map made only for a file that has a failure, so that a run that passes is no
+    slower. Under `--enable-source-maps`, the lines Node has already named are left as they are.
 
 ## Bug Fixes
 
+- **`deepEqual` compares iterators and generators by the values they give.** Two of any content were
+  equal, since an iterator has no properties of its own to tell it by:
+  `assert.deepEqual([1, 2][Symbol.iterator](), [1, 3][Symbol.iterator]())` passed, and now fails.
+  `notDeepEqual` and `expect(x).to.not.deep.equal(y)` change the other way.
+- **A property with a getter is shown as `[Getter]` in a failure's message**, rather than by the value the
+  getter gives, so a `URL` no longer shows its `href` there.
 - **The ES5 builds are ES5 again, and the iife and umd bundles run as the scripts they are.**
   - Every ES5 build of `@nevware21/tripwire` and `@nevware21/tripwire-chai` -- the `iife` and `umd`
     bundles and `dist/es5` -- held `@nevware21/chromacon`'s ES6 build, whose `const` an ES5 engine
@@ -278,10 +348,10 @@
   - `@nevware21/tripwire-chai`'s `iife` and `umd` bundles and its `dist/*` entries no longer carry a
     copy of `@nevware21/tripwire`: core is a runtime dependency, loaded beside the shim. As a script,
     `tripwire.js` (or `.min.js`) comes first and the shim reads it from the `nevware21.tripwire`
-    global -- on its own it fails at first use; with a bundler or in node nothing changes. The
-    `dist/*/main` and `dist/*/mod` entries also leave `ts-utils` and `ts-async` to be loaded beside
-    them, where the bundles still hold those two. Each shim release pins the exact core release it
-    was built against. See [the shim's README](./shim/chai/README.md#browser-support).
+    global -- on its own it throws as it loads; with a bundler or in node nothing changes. The
+    `dist/*/main` and `dist/*/mod` entries also leave `ts-utils` to be loaded beside them, where the
+    bundles still hold it. Each shim release pins the exact core release it was built against. See
+    [the shim's README](./shim/chai/README.md#browser-support).
   - The runner's own bundles -- the `tripwire` CLI, `runner-client.js` and `runner-worker.js` --
     were minified the same way, running sloppy with their `"use strict"` gone, where an assignment
     to an undeclared name makes a global in the tests' page. They are minified as the classic script
@@ -308,6 +378,37 @@
   same function, so a call returned a bare function. A scope function now runs with `this.that` set
   to a real instance for the current value, so what it returns can be chained from; the chain's
   context -- including a `not` -- is kept, as in Chai.
+- **An assertion added with `addAssertInstFunc` that returns a promise hands that promise back.** Its
+  result was copied into a new object by its own keys, which left out the `then` a promise gets from
+  its prototype, so `await expect(x).myCheck()` did not wait for it and its rejection went unhandled.
+- **`throws` uses the message given after a message string or RegExp.** `assert.throws(fn, /x/,
+  "should fail")` failed with the message `/x/`, and `throws(fn, "x", "should fail")` with `x`: the
+  string or RegExp, which is still what the error's message is checked against, was shown in place
+  of the message given after it. The same held for `doesNotThrow` and `expect(fn).to.throw(/x/,
+  "should fail")`. They now fail with `should fail`, or `not should fail` when negated, as
+  `rejects` and `doesNotReject` do.
+- **`throws` and `rejects` fail, rather than throwing a `TypeError`, when a missing message is
+  checked for a string.** A thrown `null` or `undefined`, or an error whose `message` is either,
+  checked for a message string threw
+  `TypeError: String.prototype.indexOf called on null or undefined`. That held for
+  `assert.throws(() => { throw null; }, "x")`, the same with an error type before the string, and
+  `expect(fn).to.throw("x")`, and would have for the new `assert.rejects(Promise.reject(), "x")`.
+  A missing message contains nothing, so these now fail as assertions
+  (`... with a message containing "x" but it was null`), and `doesNotThrow`, `to.not.throw` and
+  `doesNotReject` pass. A RegExp is still tested against the value, as before.
+- **A failed assertion's message is the same on every runtime.** A failure's message ends with what
+  the assertion was doing (`expected -2 to equal -3 ::: running "equal()" with (-2) and props:
+  {...}`), but 0.1.8 added that only if the message was read before the assertion ended. V8 made that
+  read itself up to Node 20, and no longer does, so on Node 22 and later, and in current Chrome, most
+  failures lost it. The message is now settled as the error is built, so it always has that ending, on
+  Node, in the browser and in a worker, whoever reads it and when. `expect(x).fail()` and `.fatal()`, whose
+  message never had it, have it too (`boo ::: running "fail()" with (5)`). An assertion that refuses its
+  arguments still names itself alone (`expected null to be a function ::: running "throws()"`). The first
+  line of `stack` is still the failure's wording alone.
+- **A `TimeoutError`, `AbortError` or `SkipError` keeps its own message when an assertion examines
+  it.** Describing what an assertion was doing is right for an `AssertionError`, and now applies to
+  that family alone: `assert.throws(fn, TimeoutError)` and `assert.rejects(p, AbortError)` no longer
+  rewrite the message of the error they check.
 - **The interactive page kept rendering assertions after Clear Results.** Clearing while a render
   frame was pending emptied the queue but left the "flush scheduled" flag set, and the frame then
   returned early on the empty queue without clearing it -- so no assertion reported afterwards ever
@@ -357,10 +458,46 @@
   user could create it first and write the JavaScript a later run executes. It is now made for the
   user alone and refused when it is not theirs, and a Windows service -- whose temp folder is the
   machine's -- keeps no cache there at all.
-- **A test that replaces `setTimeout` no longer stalls the runner.** On node and in the browser
-  target's page the tests share the runner's globals, so fake timers (or a stub never put back) took
-  over the runner's own debounces and log flush -- an Auto-reload that never fired, log lines never
-  sent. The runner keeps the timers it loaded with and schedules only through them.
+- **A test that replaces `setTimeout` or `Date` no longer fails or stalls the runner.** On node and in the
+  browser target's page the tests share the runner's globals, so a fake clock such as sinon's (or a stub
+  never put back) took over the runner's own: moving it on by 10 seconds failed the test with `Timeout of
+  2000ms exceeded`, a timeout waiting on it never came, and an Auto-reload never fired. The suite
+  runner and the CLI keep the timers and the `Date.now` they loaded with, and use only those.
+- **A test or hook that throws `null` or `undefined` fails.** There was no error to find, so it passed. So
+  does one whose promise is rejected with either.
+- **An `async` describe callback no longer takes the suites after it.** The suite was held open
+  until the promise the callback returned settled, so every later `describe` -- of that file and of
+  the next -- was nested under it, and its `beforeEach` and `afterEach` ran for their tests too. As in
+  Mocha, the suite is now closed as the callback returns, and the promise is not waited for: what the
+  callback declares after its first `await` is not the suite's. As in Mocha too, the runner lets
+  what loading the test files left to do run before the tests start, so that goes to the run's root,
+  where its tests run and its hooks run for every test; before, it was dropped without a word. What
+  it declares after waiting on a timer or I/O goes there only if that wait ends before the runner
+  has finished loading the test files; after a longer wait it is not run, with no error, where Mocha
+  can still run a late `describe` if its run has not yet finished the root's suites. `describe`,
+  `describe.only` and `describe.skip` return `void`.
+- **A promise rejection nothing handles no longer ends a node run.** In Node's default mode the
+  first one crashed the CLI, with Node's own stack, no summary and exit code 1. `@nevware21/ts-utils`
+  and `@nevware21/ts-async` leave dozens on purpose, and both pass under Mocha. As in Mocha, the run
+  now goes on and does not fail on them. Once it is over, a warning names up to three, each with the
+  test or hook that was running when Node reported it, or had just ended, or as reported before the
+  tests started, as a `--require` preload's or a test file's is, even when a test file then fails to
+  load; Node reports a synchronous test's with a later test that ran with it. One after the run is
+  named as it happens, where it too ended the process, or a watch. An `--unhandled-rejections` mode
+  given to Node is left in charge: with `NODE_OPTIONS=--unhandled-rejections=strict` each one fails the
+  test that was running.
+- **TypeScript 7 is refused with a reason.** Its `typescript` package gives its version alone, since
+  the compiler is native with no JavaScript API, so every run failed with
+  `Cannot read properties of undefined (reading 'CommonJS')`. It now stops with `The 'typescript'
+  7.0.2 found from '...' has no JavaScript API to compile test files with`, and says to install
+  `typescript@6` or `typescript@5`. `TypeScript runtime not found` and `TypeScript compiler not
+  found` give the same advice, where they said to install `typescript`, which now installs 7.
+- **A suite on the interactive page is shown passed only once it has ended.** Its count of tests
+  covers the ones started so far, so a suite whose started tests had all passed was shown passed,
+  and folded away, with its next test running inside it. It now shows as running until its own end,
+  and the "(default suite)" of the tests outside any describe until the first suite starts. A test a
+  failed run never finished -- a worker's whose test threw from a timer -- is failed, where it was
+  left running, and a stopped or failed run ends the suites it left as it ends.
 - **The expression adapter no longer calls an explicitly-called custom function twice.**
   `createExprAdapter("myFunc({0})")` invoked `myFunc` with the parsed arguments, and then -- because
   a function that returns `this.that` hands back its own callable wrapper -- invoked the result again
@@ -417,6 +554,26 @@
   reported a smaller green run; deleting one left it in the list just as long. The cache is now
   scoped to a single resolve pass and dropped before each re-resolve, covering `--watch` on all
   three targets and the `--browser-launch open|manual` rebuild.
+- **`--watch` on the `node` target survives a file that cannot be run.** A test file, or a helper or
+  `--require` module, that threw as it loaded, and a type error under `--type-check`, ended the watch
+  with exit code 1, so saving a half-written test meant starting it again. The error is now printed
+  and the watch goes on, as on the `browser` and `worker` targets, and fixing the file at fault runs
+  the tests again, a helper's included. A mistake in the command, such as a pattern that matches
+  nothing, still ends it.
+- **A syntax error in a browser or worker run is reported as one.** A script with a syntax error
+  registers none of its modules, so the page could say only `Cannot find module` for tripwire's own,
+  or in a worker, the error with no place. A puppeteer run now reports the syntax error, at its line
+  in the file, as the `node` target does. The `node` target named the line of the compiled text, a
+  line or more on from the file's, and showed that text: it now names the file's line, and shows it.
+  And a puppeteer run that cannot load its tests, or fails outright, prints the error once, as its
+  result: the page's own log line for it is no longer printed above that.
+- **The interactive page waits to be shown before it runs the tests.** A browser runs a hidden page's
+  timers about once a second, and `--browser-launch open` often starts the page behind the terminal,
+  so the run it starts by itself timed out a test that waits on a few timers in a row, which then
+  passed when run again. On the `browser` target, the run the page starts as it opens, or after a
+  reload, now waits until the page is shown, as the status line says, and a run the page was hidden
+  during is noted in the Runner Log. The `worker` target, whose timers are not slowed, and puppeteer
+  runs, whose browser is started without that throttling, run at once.
 - **Build-output directories no longer swallow a pattern aimed at them.** `dist`, `build`,
   `bundle`, `coverage` and `.nyc_output` were skipped unconditionally while walking for test files,
   so a project whose compiled suite lives in one of them matched *nothing*, with no message -- even
@@ -429,8 +586,7 @@
   fixtures never ran, their tests were counted but never reported (a TAP plan of `1..3` followed by
   one result line), and the run still exited `0` -- a partially-executed suite reported as success.
   A broken hook now stops only its own suite, whose tests are reported and counted as **skipped**,
-  and the run carries on. Whether that fails the build stays
-  [`--fail-on-hook`](./docs/test-runner.md#hook-failures)'s decision, and `--bail` is unchanged: it
+  and the run carries on, and [fails](./docs/test-runner.md#hook-failures). `--bail` is unchanged: it
   reacts to failing tests and ignores hooks. A listener returning `eListenerAction.Abort` from a
   `Hook` event still stops a run, and the suites left behind are reported as un-run rather than
   dropped.
@@ -474,7 +630,8 @@
   reported as skipped rather than failed, so bailing on a suite of three whose first test fails
   reports `1 failing  2 skipped` instead of `3 failing`. The results still carry `aborted` and the
   abort reason. `TestStatus.Aborted` is now reserved for the test that was actually running when
-  the abort happened.
+  the abort happened, and that test's result keeps the error it failed with. It used to be replaced
+  by a generic `AbortError` once the reporters had been shown the real one.
 - **The compile cache no longer confuses two files with identical text.** The entry key covered the
   source text and the compiler options but not the file's name, while the emitted output names the
   file it came from (the hook forces inline source maps). Two identical-text files -- an empty
@@ -519,6 +676,13 @@
 
 ## Documentation
 
+- **The TypeScript versions the runner compiles with**, in
+  [`docs/test-runner.md`](./docs/test-runner.md#typescript-versions): the project's own `typescript`,
+  4.5 to 6.x; 4.0 to 4.4, which runs, but whose check of tripwire's declarations needs
+  `skipLibCheck`; 6.0's `TS5107` under `--type-check`; and TypeScript 7, which has no JavaScript API
+  to compile with. The troubleshooting guide has its error and the warning for promise rejections
+  nothing handles, and the Mocha guide says that an `async` describe callback is not waited for, and
+  where what it declares after an `await` goes.
 - **The interactive page is documented**, in
   [`docs/test-runner.md`](./docs/test-runner.md#the-interactive-page): every control (Scope box,
   Clear scope, Target, Failed only, Auto-reload, Run and Stop, the actions menu, the Appearance
@@ -555,11 +719,11 @@
   the installed puppeteer, launched with no executable-path override.
 - **Benchmark runs can be recorded and are charted.** `npm run bench -- --record` writes a
   scrubbed JSON record of the run into `docs/performance/results/` (measurements, options, commit,
-  tool versions and machine class; never a path, host, user or branch name, or OS build number) and rebuilds the
-  directory's `index.json`; `validate.js` checks the directory on every `rush test`.
-  [`docs/performance/history.md`](./docs/performance/history.md) charts every record over time
-  with per-target, per-suite, per-runner and coverage filters and a table of the latest run, so the
-  numbers on the performance page can be read against their history.
+  tool versions and machine class; never a path, host, user or branch name, or OS build number)
+  and rebuilds the directory's `index.json`; `validate.js` checks the directory on every
+  `rush test`. [`docs/performance/history.md`](./docs/performance/history.md) charts every record
+  over time with per-target, per-suite, per-runner and coverage filters and a table of the latest
+  run, so the numbers on the performance page can be read against their history.
 - **A Jest and Vitest migration guide**, [`docs/migration/migrating-from-jest.md`](./docs/migration/migrating-from-jest.md):
   matcher mapping (`toBe` is `to.strictly.equal`, since tripwire's plain `equal` is loose),
   suite API, CLI and `jest.config` / `vitest.config` mapping, what has no equivalent (mocking,
@@ -582,8 +746,14 @@
 ## Internal & Tooling
 
 - **Newer minimum versions of `@nevware21/ts-utils` and `@nevware21/ts-async`.** `@nevware21/tripwire`
-  and `@nevware21/tripwire-chai` now need `ts-utils` 0.20.1 or newer (it was 0.12.6 in 0.1.8) and
+  and `@nevware21/tripwire-chai` now need `ts-utils` 0.21.1 or newer (it was 0.12.6 in 0.1.8) and
   `ts-async` 0.7.0 or newer (it was 0.5.4); the runner moved with them.
+- **`core` calls the `ts-utils` helpers in place of built-in methods.** `strSplit`, `strSubstring`,
+  `strLower`, `arrIndexOf`, `arrMap`, `isNumber`, `mathMax` and the like replace the native calls in
+  `core/src`, `arrEvery`, `arrSome` and `arrIndexOf` replace the loops that checked every item, or
+  looked for one, by hand, and an iteration callback that stops early returns `STOP_ITERATION`
+  rather than `-1`.
+  Nothing a caller sees changes.
 - **`tools/rollupEs5.js` guards the ES5 builds.** Shared by `core`'s and `shim/chai`'s rollup
   configs: a resolver that takes each dependency's ES5 (`module`) build even where its `exports`
   names an ES6 one, and a check that parses every ES5 chunk with TypeScript and fails the build on

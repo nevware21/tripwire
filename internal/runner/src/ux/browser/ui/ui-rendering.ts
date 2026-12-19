@@ -6,6 +6,7 @@
  * Licensed under the MIT license.
  */
 
+import { objForEachKey } from "@nevware21/ts-utils";
 import { failedOnlyToggle, resultsEl, runSummaryEl } from "./dom";
 import { SuiteNode, TestNode, MAX_ASSERTIONS_PER_TEST } from "./shared";
 import {
@@ -87,8 +88,9 @@ function _isExactHighlightTarget(nodeTitle: string): boolean {
 }
 
 /**
- * A suite's counts, worded: how far along it is while it runs, and what happened once it is done --
- * "2 passed · 1 failed" rather than "3/3 tests", which read as all passed next to a failed suite.
+ * A suite's counts, worded: how far along it is while a test of it runs, and what its finished tests did
+ * otherwise -- "2 passed · 1 failed" rather than "3/3 tests", which read as all passed next to a failed
+ * suite. Between two of its tests that is what they did so far, beside a chip that still says running.
  */
 export function updateSuiteMeta(suite: SuiteNode) {
     if (!suite || !suite.meta) {
@@ -398,7 +400,10 @@ export function updateSuiteStatus(suiteKey: any) {
 
     updateSuiteMeta(suite);
 
-    if (suite.done < suite.total) {
+    // Not passed, nor folded away, while a test of it may yet start: `total` counts only the tests started
+    // so far, so once each passed it matched `done`, and the suite was shown passed, and closed, with its
+    // next test running inside it
+    if (!suite.ended || suite.done < suite.total) {
         _setSuiteState(suite, "running", "running " + suite.done + "/" + suite.total);
         suite.details.open = true;
         return;
@@ -436,6 +441,19 @@ export function updateSuiteStatus(suiteKey: any) {
 }
 
 /**
+ * Ends every suite of the run that its own suiteDone has not, once the run is over: a stopped run, or one
+ * that failed, leaves some without one. See _handleRunEnd, which first fails a test the run never finished.
+ */
+export function endAllSuites() {
+    objForEachKey(suiteState, function(key, suite) {
+        if (suite && !suite.ended) {
+            suite.ended = true;
+            updateSuiteStatus(key);
+        }
+    });
+}
+
+/**
  * An assertion's outcome and message: the ✓ or ✗ everyone sees, and the word a screen reader reads
  * in its place -- "check mark" and "ballot x" do not say passed and failed.
  */
@@ -457,18 +475,16 @@ function _appendOutcome(target: HTMLElement, passed: boolean, message: string) {
 /**
  * One assertion's row. A passing one, or a failure with nothing more to show, is a single line. A
  * failure's message is the error's own -- which already carries the assertion's message, so it is
- * not repeated -- with the expected and actual values side by side when the error has them, and the
- * rest of tripwire's description of the failure (after its " ::: " marker) folded away under
- * "Details".
+ * not repeated -- with the expected and actual values side by side when the error has them, and what
+ * the assertion was doing (written from its error's props by the test frame or worker) folded away
+ * under "Details".
  */
-function _createAssertItem(passed: boolean, label: string, errorText: string, expected?: string, actual?: string): HTMLElement {
+function _createAssertItem(passed: boolean, label: string, errorText: string, expected?: string, actual?: string, detailText?: string): HTMLElement {
     var item = document.createElement("li");
     item.className = "assert-item " + (passed ? "assert-pass" : "assert-fail");
 
-    var text = errorText || "";
-    var split = text.indexOf(" ::: ");
-    var errorMessage = split === -1 ? text : text.substring(0, split);
-    var detail = split === -1 ? "" : text.substring(split + 5);
+    var errorMessage = errorText || "";
+    var detail = detailText || "";
     var message = label || "(assertion)";
     if (errorMessage) {
         message = (message === "(assertion)" || errorMessage.indexOf(message) !== -1) ? errorMessage : message + " -> " + errorMessage;
@@ -566,7 +582,7 @@ export function flushAssertionDomQueue(assertCountEl: HTMLElement | null) {
             continue;
         }
 
-        _appendAssertItem(node, _createAssertItem(entry.passed, entry.label, entry.errorText, entry.expected, entry.actual));
+        _appendAssertItem(node, _createAssertItem(entry.passed, entry.label, entry.errorText, entry.expected, entry.actual, entry.detail));
     }
 
     _pinEnd(wasPinned);

@@ -357,7 +357,8 @@ export function _startServer(context: IServerContext): IPromise<IServer> {
             if (refused) {
                 if (refused.reachedAs !== undefined && !objHasOwnProperty(_refusedHosts, refused.reachedAs)) {
                     if (_refusedHostCount < _MAX_REFUSED_HOSTS_SAID) {
-                        // Once for each name: a page reached by it cannot load until it is allowed
+                        // Once for each name: a page reached by it cannot load, or send what it ran, until it
+                        // is allowed
                         _refusedHosts[refused.reachedAs] = true;
                         _refusedHostCount++;
                         context.logMsg(brightYellow("Refused " + method + " " + _shorten(_printable(asString(req.url || "/"))) + ": " + refused.error));

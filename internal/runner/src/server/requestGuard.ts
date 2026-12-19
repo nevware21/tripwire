@@ -7,7 +7,7 @@
  */
 
 import { asString, strReplace, strSubstring } from "@nevware21/ts-utils";
-import { _isOwnHost, hostNameOf } from "./hostNames";
+import { _isOwnHost, hostNameOf, isAllowedHost } from "./hostNames";
 
 /** As much of a refused request's host or URL as the error and the log line say: a header may be 16 KB. */
 const _MAX_SAID = 100;
@@ -30,7 +30,10 @@ export interface IRefusedRequest {
     status: number;
     error: string;
 
-    /** The name the request was sent to, when that name is why: not this machine's, nor one the run allows. */
+    /**
+     * The name that is why, for --allowed-host: the one the request was sent to, or the one its page was
+     * reached by, which is neither this machine's nor one the run allows.
+     */
     reachedAs?: string;
 }
 
@@ -44,8 +47,11 @@ export interface IRefusedRequest {
  *
  * A POST -- a result, a log line, an Appearance choice -- must also be JSON, which a page on another
  * site cannot send without the browser first asking this server, which never agrees; and, when it says
- * which page sent it, come from a page this server served. So no other site the browser has open can
- * report a run's results, or change what the runner keeps.
+ * which page sent it, come from a page this server served: one reached by the name the POST was sent
+ * to, or by a name the run allows. So no other site the browser has open can report a run's results,
+ * or change what the runner keeps. The page a tunnel or port forwarder serves under a name of its own
+ * sends to this server under that name or, when the forwarder passes requests on as sent to this
+ * machine (`localhost`), under this machine's: the page is the runner's once its name is allowed.
  *
  * @param method - The request's method, as the server read it.
  * @param bindAddress - The address the server listens on, a name a request may address it by.
@@ -85,7 +91,21 @@ export function _refuseRequest(req: any, method: string, bindAddress: string | u
             // Not a URL: refused below
         }
 
-        if (!host || host !== headers.host) {
+        const pageName = host ? hostNameOf(host) : "";
+        if (!host || (host !== headers.host && !isAllowedHost(pageName, allowedHosts))) {
+            if (pageName && pageName !== hostNameOf(headers.host)) {
+                // A page reached by another name -- a forwarder's, which passed the POST on as sent to
+                // this machine -- is the runner's only once that name is allowed, as --allowed-host does
+                const reachedAs = _shorten(pageName);
+
+                return {
+                    status: 403,
+                    error: "only the runner's own page may send to this server: this came from a page reached as " + reachedAs +
+                        ", which is not the name it was sent to -- add that name with --allowed-host",
+                    reachedAs: reachedAs
+                };
+            }
+
             return { status: 403, error: "only the runner's own page may send to this server" };
         }
     }

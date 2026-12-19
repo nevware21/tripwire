@@ -7,9 +7,9 @@
  */
 
 import {
-    arrForEach, asString, dumpObj, isArray, isDate, isError, isFunction, isMapLike, isPlainObject,
+    arrForEach, arrIndexOf, asString, dumpObj, isArray, isDate, isError, isFunction, isMapLike, isPlainObject,
     isPrimitive, isRegExp, isSetLike, isStrictNullOrUndefined, isString, isSymbol, iterForOf,
-    objCreate, objGetOwnPropertyDescriptor, objGetOwnPropertySymbols, objGetPrototypeOf, objKeys, strIndexOf
+    objCreate, objGetOwnPropertyDescriptor, objGetOwnPropertySymbols, objGetPrototypeOf, objKeys, STOP_ITERATION, strIndexOf
 } from "@nevware21/ts-utils";
 import { IFormatCtx, IFormattedValue, IFormatter } from "../interfaces/IFormatter";
 import { eFormatResult } from "../types/FormatResult";
@@ -32,7 +32,7 @@ const _defaultArrayFormatter: IFormatter = {
                     arrForEach(value, (item, index) => {
                         if (index >= maxProps) {
                             parts.push("...");
-                            return -1;  // Break from arrForEach
+                            return STOP_ITERATION;  // Break from arrForEach
                         }
                         parts.push(ctx.format(item));
                     });
@@ -130,7 +130,7 @@ const _defaultPlainObjectFormatter: IFormatter = {
             arrForEach(_getObjKeys(value, ctx.cfg.format.maxProtoDepth), (key) => {
                 if (idx >= maxProps) {
                     parts.push("...");
-                    return -1;  // Break from arrForEach
+                    return STOP_ITERATION;  // Break from arrForEach
                 }
 
                 /*
@@ -235,7 +235,7 @@ const _defaultSetFormatter: IFormatter = {
                 iterForOf(value, (item: any) => {
                     if (idx >= maxProps) {
                         parts.push("...");
-                        return -1;  // Break from iterForOf
+                        return STOP_ITERATION;  // Break from iterForOf
                     }
                     parts.push(ctx.format(item));
                     idx++;
@@ -270,7 +270,7 @@ const _defaultMapFormatter: IFormatter = {
             iterForOf(value.keys(), (key: any) => {
                 if (idx >= maxProps) {
                     parts.push("...");
-                    return -1;  // Break from iterForOf
+                    return STOP_ITERATION;  // Break from iterForOf
                 }
 
                 let formattedValue = ctx.format(value.get(key));
@@ -533,14 +533,7 @@ function _getObjKeys<T>(target: T, maxDepth: number): (keyof T)[] {
         let symbols = objGetOwnPropertySymbols(currentObj);
         arrForEach(symbols, (symbol) => {
             // Symbols need linear search, but typically very few symbols
-            let found = false;
-            for (let i = 0; i < seenSymbols.length; i++) {
-                if (seenSymbols[i] === symbol) {
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) {
+            if (arrIndexOf(seenSymbols, symbol) === -1) {
                 seenSymbols.push(symbol);
                 keys.push(symbol);
             }

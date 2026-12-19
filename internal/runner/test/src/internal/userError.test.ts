@@ -7,7 +7,7 @@
  */
 
 import { assert } from "@nevware21/tripwire";
-import { _isUserError, _markUserError, _userError, _userErrorHints } from "../../../src/internal/userError";
+import { _isUserError, _markUserError, _userError, _userErrorFiles, _userErrorHints } from "../../../src/internal/userError";
 
 describe("userError", () => {
     it("should build a real Error carrying the message", () => {
@@ -22,6 +22,15 @@ describe("userError", () => {
         assert.deepEqual(_userErrorHints(_userError("x", ["do this", "or this"])), ["do this", "or this"]);
         assert.deepEqual(_userErrorHints(_userError("x")), []);
         assert.deepEqual(_userErrorHints(_userError("x", [])), []);
+    });
+
+    it("should name the files that may put it right, and none when it does not come of them", () => {
+        assert.deepEqual(_userErrorFiles(_userError("x", undefined, ["a.ts", "b.ts"])), ["a.ts", "b.ts"]);
+        assert.deepEqual(_userErrorFiles(_markUserError(new Error("x"), ["do this"], ["a.ts"])), ["a.ts"]);
+        assert.deepEqual(_userErrorFiles(_userError("x", ["do this"])), []);
+        assert.deepEqual(_userErrorFiles(_userError("x", undefined, [])), []);
+        assert.deepEqual(_userErrorFiles(new Error("x")), []);
+        assert.deepEqual(_userErrorFiles(undefined), []);
     });
 
     it("should not mistake an ordinary failure for a deliberate one", () => {

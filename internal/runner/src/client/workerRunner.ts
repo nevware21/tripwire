@@ -14,6 +14,10 @@ import { installDefineRegistry, createRequire, getWorkerLoaderContext, setTripwi
 import { createSettingsGrepFilter, createSelectionFilter, applyFilters } from "../shared/filters";
 import { createBailListener } from "../shared/bailListener";
 import { collectSuiteAndTests, createEmptyDiscovery } from "../shared/discovery";
+import { failureFrames, failureMessage } from "../shared/failureStack";
+import { repeatSignal, SIGNAL_ALIVE, trackProgress } from "../shared/liveness";
+import { afterTimerTick } from "../shared/timers";
+import { watchUncaught } from "../shared/uncaughtErrors";
 import { createRunnerHost, applyGlobalRunnerConfig } from "./runnerHost";
 
 /**
@@ -105,6 +109,15 @@ async function _handleDiscover(payload: any, settings: any): Promise<void> {
     }
 }
 
+/** Tells the page, which tells the CLI, that this thread is getting on with the tests. */
+function _signalAlive(): void {
+    (self as any).postMessage({ kind: SIGNAL_ALIVE });
+}
+
+function _noSignal(): void {
+    // Nobody waits for an interactive run's: the page shows how it goes
+}
+
 // Set by the page's Stop: each suite and test not yet started is skipped at its start, so it is
 // reported skipped, never failed -- as the browser target's frame does
 let _stopRequested = false;
@@ -134,6 +147,16 @@ export function startWorkerRunner(): void {
 
         _stopRequested = false;
 
+        const stopSignal = autoFinish ? repeatSignal(_signalAlive) : _noSignal;
+
+        // Before the tests load, as what they leave running while they do can throw too
+        const uncaught = watchUncaught(self, (error, isOver) => {
+            // For the page's log: the CLI reports those of its own run
+            if (isOver || !autoFinish) {
+                console.error([ "An error was thrown that nothing caught, while no test was running: " + failureMessage(error) ].concat(failureFrames(error)).join("\n"));
+            }
+        });
+
         try {
             const { tripwire, req } = _prepare(payload);
 
@@ -157,6 +180,8 @@ export function startWorkerRunner(): void {
                 }
 
                 const runner = tripwire.createTestRunner(suite, createRunnerHost(tripwire, settings));
+                uncaught.attach(runner);
+                runner.addListener(trackProgress(self, autoFinish ? _signalAlive : _noSignal).listener);
 
                 applyFilters(runner, [
                     createSettingsGrepFilter(settings),
@@ -284,6 +309,10 @@ export function startWorkerRunner(): void {
                     console.error("Run aborted: " + (e && e.stack ? e.stack : String(e)));
                 }
 
+                // What the last test left to run at once may throw yet
+                await afterTimerTick();
+                uncaught.finish();
+
                 (self as any).postMessage({
                     summary: runner.getResults(),
                     coverage: (self as any).__coverage__ || null
@@ -293,6 +322,8 @@ export function startWorkerRunner(): void {
             }
         } catch (e: any) {
             (self as any).postMessage({ error: e && e.stack ? e.stack : String(e) });
+        } finally {
+            stopSignal();
         }
     };
 }

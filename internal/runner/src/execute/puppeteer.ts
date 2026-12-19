@@ -10,7 +10,9 @@ import { createDefaultCoverageProvider } from "../codecov/provider";
 import { IBrowserWorkerModuleGraph, IGraphBuilders } from "./browser";
 import { _startBrowserRunnerSession, IBrowserRunnerSession } from "./browserRunner";
 import { _getRunnerUiUrl } from "./ui";
-import { _userError } from "../internal/userError";
+import { _isUserError, _userError } from "../internal/userError";
+import { runnerNow } from "../shared/timers";
+import { _closeFailedBrowser, _watchPage, IPageWatch } from "./pageWatch";
 import { pathToFileURL } from "url";
 
 function _writePuppeteerCoverage(cwd: string, target: string, coverage: any, parsed: any) {
@@ -92,9 +94,11 @@ function _loadPuppeteer(cwd: string): Promise<any> {
 // build, or the session/server being ready -- callers should kick this off as early as
 // possible (ideally before that other, often much larger, synchronous work even starts)
 // so the two overlap instead of running back-to-back.
-export function _launchPuppeteerBrowser(cwd: string): Promise<any> {
+export function _launchPuppeteerBrowser(cwd: string, browserArgs?: string[]): Promise<any> {
     return _loadPuppeteer(cwd).then((puppeteer) => puppeteer.launch({
         headless: true,
+        // puppeteer reads this itself, and puppeteer-core, which installs no Chrome of its own, does not
+        executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
         args: [
             "--disable-web-security",
             "--disable-site-isolation-trials",
@@ -104,8 +108,30 @@ export function _launchPuppeteerBrowser(cwd: string): Promise<any> {
             // a reason to consult a proxy for it.
             "--no-proxy-server",
             "--proxy-bypass-list=*"
-        ]
-    }));
+        ].concat(browserArgs || [])
+    })).then(null, (e) => {
+        throw _isUserError(e) ? e : _launchError(e);
+    });
+}
+
+/** Chrome not being there, or not starting, is for the user to put right, and not a fault of the runner's. */
+function _launchError(e: any): Error {
+    const message = String((e && e.message) || e);
+    const isMissing = /Could not find|executablePath|channel/.test(message);
+
+    // Of puppeteer's own list of what to do, only where it looked is not in the hints below
+    const cachePath = /\(which is: ([^)]+)\)/.exec(message);
+    const reason = message.split(/\s*This can occur if|\r?\n/)[0] + (cachePath ? " Puppeteer looked in " + cachePath[1] + "." : "");
+
+    return _userError(isMissing ? "Puppeteer found no Chrome to run the tests in: " + reason : "Chrome could not be started: " + message, (isMissing ? [
+        "npx puppeteer browsers install chrome",
+        "Or set PUPPETEER_EXECUTABLE_PATH to a Chrome that is already installed."
+    ] : [
+        "On Linux, Chrome needs system libraries a minimal image does not have: see https://pptr.dev/troubleshooting."
+    ]).concat([
+        "Or launch a browser yourself with --browser-launch open (no puppeteer needed).",
+        "Or run this suite against --target node."
+    ]));
 }
 
 /**
@@ -170,7 +196,7 @@ export function _warmUpPuppeteerBrowser(browser: any): Promise<void> {
  * nothing was listening at all in the gaps between runs.
  */
 export async function _runPuppeteerOnce(session: IBrowserRunnerSession, target: string, parsed: any, browserPromise?: Promise<any>): Promise<{ summary: any, testMs: number, reportMs: number }> {
-    const testsStart = Date.now();
+    const testsStart = runnerNow();
     const targetUrl = _getRunnerUiUrl(session.server.url || "", target === "worker" ? "worker" : "browser", true);
     // Armed *before* navigating -- the page's own "ready" -> run -> report round trip can only
     // ever report back to whichever completion is currently live.
@@ -184,7 +210,8 @@ export async function _runPuppeteerOnce(session: IBrowserRunnerSession, target: 
         // Reported by the await below.
     });
 
-    const browser = await (browserPromise || _launchPuppeteerBrowser(process.cwd()));
+    const browser = await (browserPromise || _launchPuppeteerBrowser(process.cwd(), parsed.browserArgs));
+    let watch: IPageWatch | undefined;
 
     try {
         // Chrome always starts with one blank tab already open -- reuse it instead of opening
@@ -194,15 +221,18 @@ export async function _runPuppeteerOnce(session: IBrowserRunnerSession, target: 
         page.on("console", (msg: any) => {
             const text = msg && msg.text ? msg.text() : String(msg);
             if (text) {
-                console.log(text);
+                console.log(session.mapText(text));
             }
         });
 
+        watch = await _watchPage(browser, page, parsed.browserNoActivityTimeout);
         await page.goto(targetUrl, {
             waitUntil: "domcontentloaded"
         });
+        watch.start();
 
-        const result = await completion;
+        const result: any = await Promise.race([ completion, watch.failed ]);
+        watch.stop();
 
         // Measured at 6.4 to 10.6s, against ~1ms for killing the process instead -- Chrome's graceful
         // shutdown is the whole of that, not temp-directory cleanup (a persistent profile made no
@@ -210,19 +240,18 @@ export async function _runPuppeteerOnce(session: IBrowserRunnerSession, target: 
         // kill would leave puppeteer's temporary profile directories behind, since removing them is
         // part of what close() does. Please don't "optimise" this into a kill.
         await browser.close();
-        const testMs = Date.now() - testsStart;
+        const testMs = runnerNow() - testsStart;
 
-        const reportStart = Date.now();
+        const reportStart = runnerNow();
         if (parsed.coverage) {
             _writePuppeteerCoverage(process.cwd(), target, result.coverage || null, parsed);
         }
-        const reportMs = Date.now() - reportStart;
+        const reportMs = runnerNow() - reportStart;
 
         return { summary: result.summary, testMs, reportMs };
     } catch (e) {
-        await browser.close().catch(() => {
-            // Already closed/never fully launched -- nothing more to clean up.
-        });
+        watch && watch.stop();
+        await _closeFailedBrowser(browser);
         throw e;
     }
 }
