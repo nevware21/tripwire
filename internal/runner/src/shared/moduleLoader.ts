@@ -20,8 +20,9 @@
  * can import it -- see `./suiteNames.ts` for the full reasoning.
  */
 
-import { isFunction, objHasOwnProperty } from "@nevware21/ts-utils";
+import { arrSlice, isFunction, isUndefined, objCreate, objDefineProp, objHasOwnProperty } from "@nevware21/ts-utils";
 import { TripwireError } from "@nevware21/tripwire";
+import { afterTimerTick } from "./timers";
 
 export interface ILoaderContext {
     global: any;
@@ -33,9 +34,13 @@ export interface ILoaderContext {
 /**
  * Idempotently installs the `__tripwireDefine__` registry function onto `scope` (the
  * browser `window` or the worker `self`) and returns the underlying registry object.
+ *
+ * The registry has no prototype, nor has the one frame.html creates for the browser target before
+ * this runs: an id is only ever an entry, so `__proto__` is stored rather than replacing the
+ * registry's prototype, and no id names one of `Object.prototype`'s methods.
  */
 export function installDefineRegistry(scope: any): Record<string, Function> {
-    scope.__tripwireModules__ = scope.__tripwireModules__ || {};
+    scope.__tripwireModules__ = scope.__tripwireModules__ || objCreate(null);
     scope.__tripwireDefine__ = scope.__tripwireDefine__ || function(id: string, factory: Function) {
         scope.__tripwireModules__[id] = factory;
     };
@@ -48,27 +53,24 @@ export function installDefineRegistry(scope: any): Record<string, Function> {
  * `__tripwireDefine__`-registered factories, rather than compiling source text.
  */
 export function createRequire(factories: Record<string, Function>, ctx: ILoaderContext): (id: string) => any {
-    const cache: { [id: string]: { id: string; exports: any } } = {};
-    const processShim: any = {
-        env: { FORCE_COLOR: "1", TERM: "xterm-256color" },
-        argv: [],
-        versions: {},
-        platform: "linux",
-        cwd: function() {
-            return "/";
-        },
-        nextTick: function(cb: () => void) {
-            Promise.resolve().then(() => cb());
-        }
-    };
+    // Without a prototype, as the registry is (see installDefineRegistry)
+    const cache: { [id: string]: { id: string; exports: any } } = objCreate(null);
 
-    function req(id: string): any {
+    installProcessShim(ctx.globalThis);
+
+    function _load(id: string, requiredBy?: string): any {
         if (objHasOwnProperty(cache, id)) {
             return cache[id].exports;
         }
 
         if (!objHasOwnProperty(factories, id)) {
-            throw new TripwireError("Module not found in registry: " + id, { id: id });
+            const error: any = new TripwireError("Cannot find module '" + id + "'" + (requiredBy ? " (required by " + requiredBy + ")" : "") +
+                ": it is neither installed nor one of the tests' own, or it is one of Node.js's, which browsers and workers do not have." +
+                " Require it only where it exists, or run what needs it with --target node", { id: id });
+
+            // As Node marks it, for the code that looks for a module it can do without
+            error.code = "MODULE_NOT_FOUND";
+            throw error;
         }
 
         const factory = factories[id];
@@ -77,16 +79,55 @@ export function createRequire(factories: Record<string, Function>, ctx: ILoaderC
         }
 
         const module = { id, exports: {} as any };
+        let loaded = false;
         cache[id] = module;
 
         const dirPos = id.lastIndexOf("/");
         const dirname = dirPos !== -1 ? id.substring(0, dirPos) : "/";
 
-        factory(req, module, module.exports, ctx.global, ctx.globalThis, ctx.window, ctx.self, processShim, id, dirname);
+        try {
+            factory((dep: string) => _load(dep, id), module, module.exports, ctx.global, ctx.globalThis, ctx.window, ctx.self, id, dirname);
+            loaded = true;
+        } finally {
+            if (!loaded) {
+                // As Node does: the next to require it gets its error, not the part of it that ran
+                delete cache[id];
+            }
+        }
+
         return module.exports;
     }
 
-    return req;
+    return (id: string) => _load(id);
+}
+
+/**
+ * Gives the page or the worker a stand-in for Node's `process`, which much code written for both reads
+ * without asking. It is a global, as it is in Node, that a test may replace or delete and that code under
+ * test then sees, and is left out of a listing of the globals.
+ * @param scope - The page's `window`, or the worker's `self`.
+ */
+export function installProcessShim(scope: any): void {
+    if (scope && isUndefined(scope.process)) {
+        objDefineProp(scope, "process", {
+            value: {
+                env: { FORCE_COLOR: "1", TERM: "xterm-256color" },
+                argv: [],
+                versions: {},
+                platform: "linux",
+                cwd: function() {
+                    return "/";
+                },
+                nextTick: function(cb: (...args: any[]) => void) {
+                    const args = arrSlice(arguments, 1);
+                    Promise.resolve().then(() => cb.apply(null, args));
+                }
+            },
+            configurable: true,
+            writable: true,
+            enumerable: false
+        });
+    }
 }
 
 export function getBrowserLoaderContext(): ILoaderContext {
@@ -165,6 +206,10 @@ export async function buildSuite(tripwire: any, req: (id: string) => any, payloa
         for (let i = 0; i < entryIds.length; i++) {
             req(entryIds[i]);
         }
+
+        // An async describe is closed as its callback returns, as in Mocha: what it declares after an
+        // `await` goes to this suite's root, as it does there, while this is still the suite declared into
+        return afterTimerTick();
     }));
 
     if (settings.slow !== undefined || settings.timeout !== undefined || settings.retries !== undefined) {

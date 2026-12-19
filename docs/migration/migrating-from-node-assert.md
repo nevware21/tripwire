@@ -117,6 +117,43 @@ assert.deepStrictEqual(result, { output: 'processed' }); // ✅ PASSES
 
 **Note:** In Tripwire >= 0.1.7, `deepStrictEqual` now matches Node.js behavior exactly. Use it when you need deep structural comparison with strict type checking (e.g., `1` !== `"1"`).
 
+### 3.3. `throws` and `rejects` - A String Is a Message to Match
+
+Node.js reads a string given after the function, or after the error to match, as the message to fail with. Tripwire reads its arguments as Chai does: a string there is what the thrown error's message must contain, and the message to fail with comes after it. A call written for Node.js can therefore fail in Tripwire even though the right error was thrown:
+
+```js
+// Node.js: passes, and 'should throw a TypeError' is only the message to fail with
+// Tripwire: fails, as 'Invalid input' does not contain 'should throw a TypeError'
+assert.throws(() => {
+    throw new TypeError('Invalid input');
+}, TypeError, 'should throw a TypeError');
+
+// Node.js: passes whatever is thrown, and 'should throw' is only the message to fail with
+// Tripwire: fails, as 'Invalid input' does not contain 'should throw'
+assert.throws(() => {
+    throw new TypeError('Invalid input');
+}, 'should throw');
+```
+
+In Tripwire, give the message to fail with fourth, with `null` for a criterion you do not need:
+
+```js
+assert.throws(() => {
+    throw new TypeError('Invalid input');
+}, TypeError, null, 'should throw a TypeError');
+
+assert.throws(() => {
+    throw new TypeError('Invalid input');
+}, null, null, 'should throw');
+
+// Or check the error's message as well
+assert.throws(() => {
+    throw new TypeError('Invalid input');
+}, TypeError, 'Invalid input', 'should throw a TypeError');
+```
+
+A message after a RegExp is read the same way in both: `assert.throws(fn, /failed/, 'should fail')` checks the error's message against `/failed/` and fails with `'should fail'`. `assert.rejects`, `assert.doesNotThrow` and `assert.doesNotReject` read their arguments as `assert.throws` does.
+
 ---
 
 ## 4. API Compatibility
@@ -137,9 +174,9 @@ Most Node.js assert methods are supported in Tripwire with the same or similar b
 | `assert.notDeepEqual(actual, expected)` | `assert.notDeepEqual(actual, expected)` | Identical |
 | `assert.deepStrictEqual(actual, expected)` | `assert.deepStrictEqual(actual, expected)` | ✅ **Identical in v0.1.7+** (structural + strict type check) |
 | `assert.notDeepStrictEqual(actual, expected)` | `assert.notDeepStrictEqual(actual, expected)` | ✅ **Identical in v0.2.0+** |
-| `assert.throws(fn, error?)` | `assert.throws(fn, error?)` | Similar (error messages may differ) |
+| `assert.throws(fn, error?)` | `assert.throws(fn, error?)` | Similar (error messages may differ); a string is a message to match, not the message to fail with -- see [3.3](#33-throws-and-rejects---a-string-is-a-message-to-match) |
 | `assert.doesNotThrow(fn)` | `assert.doesNotThrow(fn)` | Similar |
-| `await assert.rejects(asyncFn, error?)` | `await assert.rejects(asyncFn, error?)` | ✅ **Available in v0.2.0+** (same error matching as `throws`) |
+| `await assert.rejects(asyncFn, error?)` | `await assert.rejects(asyncFn, error?)` | ✅ **Available in v0.2.0+** (same error matching as `throws`, including [3.3](#33-throws-and-rejects---a-string-is-a-message-to-match)) |
 | `await assert.doesNotReject(asyncFn, error?)` | `await assert.doesNotReject(asyncFn, error?)` | ✅ **Available in v0.2.0+** |
 | `assert.match(string, regexp)` | `assert.match(string, regexp)` | Identical |
 | `assert.doesNotMatch(string, regexp)` | `assert.notMatch(string, regexp)` | Renamed |

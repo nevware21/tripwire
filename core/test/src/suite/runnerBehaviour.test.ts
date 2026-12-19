@@ -927,6 +927,8 @@ describe("runner behaviour", () => {
             const result = runner.getTestResult(root.suites[0].tests[0]);
             assert.equal(result.status, TestStatus.Aborted);
             assert.equal(result.reason, "aborted at the end");
+            assert.ok(result.error instanceof AbortError, "a test that had no error is given one that says why the run stopped");
+            assert.equal(result.error.message, "aborted at the end");
 
             const counts = runner.getMetrics().counts;
             assert.equal(counts.passed, 0, "the aborted test is not counted as passed");
@@ -935,6 +937,66 @@ describe("runner behaviour", () => {
             assert.equal(counts.skipped, 1, "the test that never ran is reported as skipped");
             assert.equal(runner.getResults().failed, 1);
             assert.equal(runner.getResults().passed, 0);
+        });
+
+        /**
+         * Runs `body` as the first of two tests, with a listener that aborts from the end event of a
+         * failed or aborted test, as `--bail`'s does, and resolves with what it was shown and left.
+         */
+        async function abortAtFailure(body: () => void) {
+            let shownError: Error = null;
+            const root = build(() => {
+                selfDescribe("suite", () => {
+                    selfIt("stops the run", body);
+                    selfIt("never runs", () => {});
+                });
+            });
+
+            const runner = createTestRunner(root);
+            runner.addListener({
+                onDone: (event: ListenerEvent, lazy: ICachedValue<IListenerContext>): INotifyResult | void => {
+                    const ctx = lazy.v;
+                    if (event === eListenerEvent.Test && ctx.end && (ctx.end.status === "failed" || ctx.end.status === "aborted")) {
+                        shownError = ctx.end.error;
+                        return { action: eListenerAction.Abort, reason: "Bail: first test failure" };
+                    }
+                }
+            });
+            await runner.run();
+
+            return {
+                shownError: shownError,
+                result: runner.getTestResult(root.suites[0].tests[0]),
+                unrun: runner.getTestResult(root.suites[0].tests[1])
+            };
+        }
+
+        it("should keep the error a failing test ended with, rather than replace it with the abort's", async () => {
+            const outcome = await abortAtFailure(() => {
+                assert.equal(1, 2, "the real failure");
+            });
+
+            assert.ok(outcome.shownError, "the end event carries the test's failure");
+            assert.strictEqual(outcome.result.error, outcome.shownError, "the result keeps the error the listeners were shown");
+            assert.isFalse(outcome.result.error instanceof AbortError);
+            assert.includes(outcome.result.error.message, "the real failure");
+            assert.equal(outcome.result.status, TestStatus.Aborted, "the test is still the one the run was aborted at");
+            assert.isTrue(outcome.result.aborted);
+            assert.equal(outcome.result.reason, "Bail: first test failure", "the reason says why the run stopped");
+            assert.equal(outcome.unrun.status, TestStatus.Skipped);
+            assert.equal(outcome.unrun.reason, "Bail: first test failure");
+        });
+
+        it("should keep the AbortError a test threw itself, with its own message", async () => {
+            const thrown = new AbortError("stopped by the test");
+            const outcome = await abortAtFailure(() => {
+                throw thrown;
+            });
+
+            assert.strictEqual(outcome.shownError, thrown);
+            assert.strictEqual(outcome.result.error, thrown, "the result keeps the test's own AbortError");
+            assert.equal(outcome.result.status, TestStatus.Aborted);
+            assert.equal(outcome.result.reason, "Bail: first test failure");
         });
     });
 

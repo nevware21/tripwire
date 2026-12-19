@@ -18,7 +18,7 @@
  * differ by target.
  */
 
-import { arrForEach } from "@nevware21/ts-utils";
+import { arrForEach, arrSome } from "@nevware21/ts-utils";
 import { getSuitePartsFromNode, makeGrepTitle } from "./suiteNames";
 
 export interface IRunnerFilter {
@@ -44,20 +44,9 @@ export function isSuiteOrDescendant(suiteTitle: string, selectedSuite: string): 
 
 function _hasRunnableTest(filter: IRunnerFilter, suite: any): boolean {
     const tests: any[] = (suite && suite.tests) || [];
-    for (let lp = 0; lp < tests.length; lp++) {
-        if (filter.canRunTest(tests[lp], suite)) {
-            return true;
-        }
-    }
-
     const suites: any[] = (suite && suite.suites) || [];
-    for (let lp = 0; lp < suites.length; lp++) {
-        if (_hasRunnableTest(filter, suites[lp])) {
-            return true;
-        }
-    }
 
-    return false;
+    return arrSome(tests, (test) => filter.canRunTest(test, suite)) || arrSome(suites, (child) => _hasRunnableTest(filter, child));
 }
 
 /**
@@ -100,14 +89,7 @@ export function createGrepFilter(patterns: RegExp[], invert: boolean): IRunnerFi
     return _pruneEmptySuites({
         canRunTest(test: any, parent: any): boolean {
             const fullTitle = makeGrepTitle(getSuitePartsFromNode(parent), _testDescription(test));
-            let matched = false;
-
-            arrForEach(patterns, (pattern) => {
-                if (pattern.test(fullTitle)) {
-                    matched = true;
-                    return -1; // break
-                }
-            });
+            const matched = arrSome(patterns, (pattern) => pattern.test(fullTitle));
 
             return invert ? !matched : matched;
         }

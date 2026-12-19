@@ -423,11 +423,13 @@ describe("server", function () {
 
                 const refusals = context.logged.filter((line: string) => line.indexOf("Refused ") === 0);
                 assert.deepEqual(refusals, [
+                    "Refused POST /api/result: only the runner's own page may send to this server: this came from a page reached as example.com" +
+                        ", which is not the name it was sent to -- add that name with --allowed-host",
                     "Refused POST /api/result: this server answers only to this machine's own names: it was reached as rebound.example.com" +
                         ", which is not one -- add that name with --allowed-host",
                     "Refused POST /api/log: this server answers only to this machine's own names: it was reached as \"rebound.example.com:" + port + ":1\"" +
                         ", which is not one -- add that name with --allowed-host"
-                ], "the name to allow, said once -- and what is no name as it came, quoted");
+                ], "the name to allow, said once -- the page's or the request's -- and what is no name as it came, quoted");
 
                 assert.equal((await post(server, "/api/result", result, { origin: "http://" + host })).status, 202);
                 assert.deepEqual(results, [ { summary: { total: 1 } } ]);

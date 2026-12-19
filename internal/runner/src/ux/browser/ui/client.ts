@@ -17,12 +17,13 @@ import { createAutocomplete } from "./autocomplete";
 import { createMenu } from "./menu";
 import { buildTargetUrl } from "./target";
 import { readSelectionIdsFromHash, resolveSelectionFromHashIds, writeSelectionToHash, HashSelectionIds } from "./urlState";
-import { fireEvent, formatCount, resolveUrl, safeToString } from "./utils";
+import { fireEvent, formatCount, isOwnMessage, OWN_ORIGIN, resolveUrl, safeToString } from "./utils";
 import { fitToolbar, initToolbarOverflow } from "./overflow";
 import { createAppearancePanel } from "./appearance";
-import { _handleSuiteStart, _handleSuiteDone, _handleTestStart, _handleTestDone } from "./test-execution";
+import { _handleSuiteStart, _handleSuiteDone, _handleTestStart, _handleTestDone, _handleRunEnd } from "./test-execution";
 import { _handleAssertionEvent } from "./assertions";
 import { frameInitialize } from "./frame-mode";
+import { repeatSignal, SIGNAL_ALIVE, signalCli } from "../../../shared/liveness";
 
 // -----------------------------------------------------------------
 // Host-mode state — declared first so assignments in _hostInitialize
@@ -38,6 +39,14 @@ var _runGeneration = 0;
 var _cancelWorkerRun: (() => void) | null = null;
 // Ends the worker discovery in progress at once, as a reload replaces it (see _discoverWorkerTests)
 var _cancelDiscovery: (() => void) | null = null;
+// The run a load of the tests starts by itself, held while the page is hidden: the reload generation it
+// belongs to, or -1 when none is held (see _startLoadedRun)
+var _heldRunGeneration = -1;
+// Whether the page was hidden at some point during the run in progress (see _onVisibilityChange)
+var _hiddenDuringRun = false;
+// Whether a page opened with `?hold=1` still waits for Run before its first run (see _startLoadedRun). A
+// run that finishes on its own has no one to choose Run, so is never held
+var _holdForRun = dom.HOLD_FIRST_RUN && !dom.AUTO_FINISH;
 
 // Auto-reload polling state -- purely a client-side implementation detail (not shared UI
 // state, unlike state.ts's autoReloadEnabled preference), so kept local to this module.
@@ -101,7 +110,8 @@ function _createTestFrame() {
 
 function _postToFrame(msg: any) {
     if (_testFrame && _testFrame.contentWindow) {
-        _testFrame.contentWindow.postMessage(msg, "*");
+        // To this page's own test frame alone, should it have been sent anywhere else
+        _testFrame.contentWindow.postMessage(msg, OWN_ORIGIN);
     }
 }
 
@@ -185,6 +195,8 @@ async function _runWorkerDirect(payloadObj: any, selection: any): Promise<any> {
 
                 if (data.kind === "log") {
                     queueLog(data.level || "log", data.message || "");
+                } else if (data.kind === SIGNAL_ALIVE) {
+                    signalCli(SIGNAL_ALIVE);
                 } else {
                     _dispatchLifecycleEvent(data);
                 }
@@ -336,9 +348,7 @@ async function _initWorkerHost() {
     _updateAppMeta();
     populateAndRestoreSelection(state.discovery, _resolvePendingSelection(state.discovery));
     setButtonsState();
-    setStatus("Ready. Starting run...");
-
-    _runSelection(getSelectionFromUi(state.discovery), false);
+    _startLoadedRun();
 }
 
 /**
@@ -378,9 +388,9 @@ function _onFrameMessage(evt: MessageEvent) {
         return;
     }
 
-    // Only the current frame is heard: what a frame a reload replaced had already sent is dropped, as is
-    // anything from no window at all
-    if (!_testFrame || !evt.source || evt.source !== _testFrame.contentWindow) {
+    // Only the current frame is heard, on this page's own origin: what a frame a reload replaced had
+    // already sent is dropped, as is anything from no window at all or from another site's page
+    if (!_testFrame || !isOwnMessage(evt, _testFrame.contentWindow)) {
         return;
     }
 
@@ -390,8 +400,7 @@ function _onFrameMessage(evt: MessageEvent) {
         _updateAppMeta();
         populateAndRestoreSelection(state.discovery, _resolvePendingSelection(state.discovery));
         setButtonsState();
-        setStatus("Ready. Starting run...");
-        _runSelection(getSelectionFromUi(state.discovery), false);
+        _startLoadedRun();
         return;
     }
 
@@ -452,7 +461,8 @@ function _onFrameMessage(evt: MessageEvent) {
  * to the CLI, which is otherwise left waiting for a result that never comes.
  */
 function _loadFailed(message: string) {
-    queueLog("error", message);
+    // Not to the CLI's console as well: a headless run sends it as the run's result, which the CLI reports
+    queueLog("error", message, dom.AUTO_FINISH);
     setStatus("Failed to load the tests. See logs below.");
     setButtonsState();
     if (dom.AUTO_FINISH) {
@@ -516,6 +526,57 @@ function _runOnlySelection(selection: any) {
 }
 
 // -----------------------------------------------------------------
+// A hidden page
+// -----------------------------------------------------------------
+/**
+ * Whether the tests' timers are slowed now: a browser runs the timers of a hidden page -- in a tab behind
+ * another, or a window that is minimized or covered -- about once a second, so a test that waits on a few
+ * in a row times out. A worker's timers are not slowed, nor are a headless run's, whose browser is started
+ * without that throttling.
+ */
+function _timersSlowed(): boolean {
+    return !dom.AUTO_FINISH && dom.TARGET !== "worker" && document.visibilityState === "hidden";
+}
+
+/**
+ * Starts the run that a load of the tests starts by itself, or, while the page is hidden, holds it until
+ * the page is shown (see _onVisibilityChange). A page opened by `--browser-launch open` is often hidden
+ * as it loads, behind the window it was started from, and a reload often comes while it is. A page
+ * opened with `?hold=1` starts none until Run is chosen, however often its tests are loaded before then.
+ */
+function _startLoadedRun() {
+    if (_holdForRun) {
+        setStatus("Ready. Choose Run to start the tests.");
+        return;
+    }
+
+    if (_timersSlowed()) {
+        _heldRunGeneration = _runGeneration;
+        setStatus("Ready. The run starts once this page is shown: a browser slows a hidden page's timers, which times tests out.");
+        return;
+    }
+
+    setStatus("Ready. Starting run...");
+    _runSelection(getSelectionFromUi(state.discovery), false);
+}
+
+function _onVisibilityChange() {
+    if (_timersSlowed()) {
+        if (state.running) {
+            _hiddenDuringRun = true;
+        }
+
+        return;
+    }
+
+    // A run held for a load that a reload has since replaced is not started: the reload holds its own
+    if (_heldRunGeneration === _runGeneration) {
+        _heldRunGeneration = -1;
+        _runSelection(getSelectionFromUi(state.discovery), false);
+    }
+}
+
+// -----------------------------------------------------------------
 // Run orchestration
 // -----------------------------------------------------------------
 async function _runSelection(selection: any, preserveResults: any) {
@@ -523,6 +584,11 @@ async function _runSelection(selection: any, preserveResults: any) {
     if (state.running || state.completed) {
         return;
     }
+
+    // Any run takes the place of one held for the page to be shown, and ends a hold for Run
+    _heldRunGeneration = -1;
+    _holdForRun = false;
+    _hiddenDuringRun = _timersSlowed();
 
     // A reload while this run awaits its answer replaces it: from then on it says nothing more
     var generation = _runGeneration;
@@ -578,7 +644,7 @@ async function _runSelection(selection: any, preserveResults: any) {
         }
 
         var message = e && e.stack ? e.stack : String(e);
-        queueLog("error", message);
+        queueLog("error", message, dom.AUTO_FINISH);
 
         if (dom.AUTO_FINISH) {
             await _sendErrorToCli(message);
@@ -587,8 +653,16 @@ async function _runSelection(selection: any, preserveResults: any) {
         setStatus("Run failed. See logs below.");
     } finally {
         if (generation === _runGeneration) {
+            // A stopped or failed run leaves suites that no suiteDone ended, and a failed one a test it never
+            // finished: none is still running
+            _handleRunEnd(updateFailedOnlyForTest);
             state.setRunning(false);
             setButtonsState();
+            if (_hiddenDuringRun) {
+                _hiddenDuringRun = false;
+                queueLog("warn", "This page was hidden during the run: a browser runs a hidden page's timers about once a second, " +
+                    "so a test that waits on a few of them in a row may have timed out. Run it again with the page in view.");
+            }
         }
     }
 }
@@ -767,9 +841,24 @@ function _keepFocusInShell() {
     }
 }
 
+/**
+ * Signals the CLI that a headless run's page is alive, which is the same as its tests' frame being: they
+ * share a thread. A worker does not, and signals for itself while it runs (see _runWorkerDirect).
+ */
+function _signalAlive() {
+    if (!state.activeWorker) {
+        signalCli(SIGNAL_ALIVE);
+    }
+}
+
 function _hostInitialize() {
     installConsoleBridge(state.consoleBridgeInstalled, safeToString);
     window.addEventListener("message", _onFrameMessage);
+    document.addEventListener("visibilitychange", _onVisibilityChange);
+
+    if (dom.AUTO_FINISH) {
+        repeatSignal(_signalAlive);
+    }
 
     _keepFocusInShell();
 

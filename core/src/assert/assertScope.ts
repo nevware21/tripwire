@@ -38,9 +38,11 @@ const _opProtoTag = /* #__PURE__ */ newSymbol("@nevware21/tripwire#opProto");
 /**
  * Returns the prototype shared by every operation instance created for the given `funcs` definition
  * table, creating (and caching it on the table itself) the first time the table is seen. The operation
- * getters resolve their scope from the instance they are invoked on, so they only need to be defined
- * once per table rather than on every instance -- which previously cost 30 to 50 property definitions
- * for each `.to`, `.be`, `.is`, `.deep` (etc.) step of an assertion chain.
+ * getters resolve their scope from the instance they are invoked on, so they only need to be created
+ * once per table rather than for every instance -- which previously cost 30 to 50 getters and property
+ * definitions for each `.to`, `.be`, `.is`, `.deep` (etc.) step of an assertion chain. Each instance
+ * still owns its operations, as before: it is given the prototype's getters as its own properties (see
+ * `_createOpInst`).
  *
  * The table is bound the first time it is used: a definition changed or added afterwards is not seen by
  * later operations, so a table passed to `createOperation` is treated as immutable from then on. A frozen,
@@ -191,8 +193,8 @@ export function createAssertScope(context: IScopeContext, handlerCreator?: Asser
     function createOperation<T>(funcs: AssertScopeFuncDefs<T>, obj?: any): T {
         if (!obj) {
             if (_useSharedProto) {
-                // Fast path: the operation functions live on a prototype shared by every instance
-                // created for this `funcs` table, so only the scope binding is per-instance.
+                // Fast path: the operation getters are created once, on a prototype shared by every
+                // instance for this `funcs` table, and each instance is given them as its own properties.
                 return _createOpInst(_getOpProto(funcs, createOperation), theScope);
             }
 

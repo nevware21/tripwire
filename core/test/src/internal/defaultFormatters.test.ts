@@ -106,6 +106,19 @@ describe("Default Formatters coverage", function () {
         });
     });
 
+    describe("Array formatter", function () {
+        it("should truncate large arrays with maxProps", function () {
+            const largeArray: number[] = [];
+            for (let i = 0; i < 100; i++) {
+                largeArray.push(i);
+            }
+
+            checkError(function () {
+                assert.equal(largeArray, [1000]);
+            }, /\[0,1,2,3,4,5,6,7,\.\.\.\]/);
+        });
+    });
+
     describe("Map formatter", function () {
         it("should format Maps", function () {
             const map1 = new Map([["a", 1], ["b", 2]]);

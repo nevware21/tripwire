@@ -19,7 +19,9 @@ the last run's result to the CLI and stops it, as does Ctrl+C in the terminal.
 | [`/status`](/status) | Examples of the status endpoint (see [Testing endpoints](#testing-endpoints)). |
 
 The runner pages are there on the browser and worker targets only. Switching the page's **Target**
-moves between the two, keeping the current scope.
+moves between the two, keeping the current scope. Opened with `?hold=1` (as
+[`/__tripwire__/browser?hold=1`](/__tripwire__/browser?hold=1)), a runner page starts no run by
+itself until **Run** is chosen.
 
 ## Files
 
@@ -86,9 +88,14 @@ browser and worker targets only.
   name it with `--allowed-host`.
 - A POST -- a run's result, its log lines, an Appearance choice -- must also be JSON, which no
   other site's page can send without first asking this server (which never agrees), and one that
-  says which page sent it (an `Origin`) must come from a page this server served; any other is
-  refused with 415 or 403, so no other site's page can report a run's results. A client that is no
-  browser (`curl`) can post, as it can to any local server.
+  says which page sent it (an `Origin`) must come from a page this server served -- one reached by
+  the name the POST was sent to, or by a name `--allowed-host` allows; any other is refused with
+  415 or 403, so no other site's page can report a run's results. A client that is no browser
+  (`curl`) can post, as it can to any local server.
+- The runner's page and its test frame hear each other alone, on the page's origin: no other
+  site's page that frames either can start or stop a run through it, or read the results. The
+  runner's page still starts its own run as it opens, framed or not, and still runs inside a frame,
+  such as an IDE's browser.
 - On the browser and worker targets, `--verbose` prints each request the server answers, with its
   status.
 

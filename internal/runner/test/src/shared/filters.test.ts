@@ -500,6 +500,11 @@ describe("shared bailListener", () => {
             assert.equal(summary.total, 3, "every test is still counted");
             assert.equal(summary.failed, 1, "only the test that actually failed is a failure");
             assert.equal(summary.skipped, 1, "the test that never ran is reported as skipped");
+
+            const failed = runner.getTestResult(suite.suites[0].tests[1]);
+            assert.equal(failed.status, "aborted", "the failing test is the one the run was aborted at");
+            assert.equal(failed.reason, "Bail: first test failure");
+            assert.equal(failed.error && failed.error.message, "boom", "and its result keeps the error it failed with");
             done();
         }, done.fail);
     });

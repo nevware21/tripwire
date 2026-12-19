@@ -12,7 +12,7 @@ import { _printable, _refuseRequest } from "../../../src/server/requestGuard";
 /**
  * Which requests the server refuses before any handler sees them: any sent to a name that is not this
  * machine's (another site's page pointed at it), and any POST that is not JSON, or comes from a page
- * another site served.
+ * that is not this server's -- one reached by neither the name it was sent to nor one the run allows.
  */
 describe("server requestGuard", () => {
     const req = (headers: { [name: string]: string }) => ({ headers: headers });
@@ -90,12 +90,38 @@ describe("server requestGuard", () => {
         assert.isNull(_refuseRequest(req({ host: "127.0.0.1:4000", "content-type": "text/plain" }), "GET", undefined, undefined), "only a POST's body is asked of");
     });
 
-    it("refuses a POST from a page another site served, or one whose origin is not a URL", () => {
-        [ "https://example.com", "http://127.0.0.1:4001", "not a url" ].forEach((origin) => {
+    it("refuses a POST from a page on another port, or one whose origin is not a URL", () => {
+        [ "http://127.0.0.1:4001", "not a url" ].forEach((origin) => {
             const refused = _refuseRequest(req({ ...json, origin: origin }), "POST", undefined, undefined);
             assert.equal(refused && refused.status, 403, origin);
             assert.equal(refused && refused.error, "only the runner's own page may send to this server", origin);
             assert.isUndefined(refused && refused.reachedAs, "the name is not why");
         });
+    });
+
+    it("refuses a POST from a page reached by another name, naming it for --allowed-host", () => {
+        const pageError = (name: string) => "only the runner's own page may send to this server: this came from a page reached as " + name +
+            ", which is not the name it was sent to -- add that name with --allowed-host";
+
+        [ [ "https://example.com", "example.com" ], [ "https://Box-4000.app.github.dev", "box-4000.app.github.dev" ] ].forEach(([ origin, name ]) => {
+            const refused = _refuseRequest(req({ ...json, host: "localhost:4000", origin: origin }), "POST", undefined, undefined);
+            assert.equal(refused && refused.status, 403, origin);
+            assert.equal(refused && refused.reachedAs, name, "the name alone, as --allowed-host takes it: " + origin);
+            assert.equal(refused && refused.error, pageError(name), origin);
+        });
+
+        const long = new Array(201).join("a") + ".example";
+        const cut = _refuseRequest(req({ ...json, origin: "http://" + long }), "POST", undefined, undefined);
+        assert.equal(cut && cut.reachedAs, new Array(98).join("a") + "...", "cut short, as a refused host is");
+    });
+
+    it("takes JSON from a page reached by a name the run allows, though the forwarder that served it sent the POST on to this machine", () => {
+        // A forwarder that passes each request on as sent to localhost, while its page's origin names it
+        const forwarded = { ...json, host: "localhost:4000", origin: "https://box-4000.app.github.dev" };
+        assert.isNull(_refuseRequest(req(forwarded), "POST", undefined, [ ".app.github.dev" ]), "a domain the run allows");
+        assert.isNull(_refuseRequest(req(forwarded), "POST", undefined, [ "box-4000.app.github.dev" ]), "a name the run allows");
+        assert.equal(_refuseRequest(req(forwarded), "POST", undefined, [ ".example.com" ]).status, 403, "another name allowed is not this one");
+        assert.equal(_refuseRequest(req({ ...forwarded, origin: "http://localhost:4001" }), "POST", undefined, [ ".app.github.dev" ]).status, 403,
+            "a page of this machine's on another port is still not this server's");
     });
 });

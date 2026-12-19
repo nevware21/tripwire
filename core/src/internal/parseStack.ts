@@ -6,12 +6,13 @@
  * Licensed under the MIT license.
  */
 
-import { arrSlice, isString, objDefineProps, strIndexOf, strSubstring, strTrim } from "@nevware21/ts-utils";
+import { arrSlice, isString, objDefineProps, strEndsWith, strIndexOf, strSplit, strSubstring, strTrim } from "@nevware21/ts-utils";
 import { EMPTY_STRING } from "./const";
 
 // eslint-disable-next-line security/detect-unsafe-regex
 const rStackLine = /^\s{0,20}at\s{1,10}(\w+\.)?(\w+)\s/;
 const rIsStackDetailLine = /^\s{0,20}at\s/;
+const rAnyStackLine = /^\s{0,20}at\s/m;
 const rInnerException = /Inner Exception.*/;
 
 export interface IParsedStack {
@@ -27,11 +28,44 @@ export interface IParsedStack {
 }
 
 /**
+ * Where the message starts the "Name: message" header V8 starts a stack with, or -1 when it does not: on the
+ * first line, after a name and ": " or nothing, and all of it, so the line (or the stack) ends where it does.
+ * A stack of Firefox or Safari, which has no header, can start as the message does (a message of "custom" and
+ * a first frame of "customError@..."), as can a name ("Timeout" of "TimeoutError: Timeout"): neither is it.
+ * @param stack - The raw stack string.
+ * @param message - The message of the error it is the stack of.
+ */
+function _headerPos(stack: string, message: string): number {
+    let msgPos = strIndexOf(stack, message);
+    while (msgPos >= 0) {
+        let prefix = strSubstring(stack, 0, msgPos);
+        if (strIndexOf(prefix, "\n") !== -1) {
+            // Past the first line
+            break;
+        }
+
+        let msgEnd = msgPos + message.length;
+        let next = strSubstring(stack, msgEnd, msgEnd + 1);
+        if ((!prefix || strEndsWith(prefix, ": ")) && (!next || next === "\n" || next === "\r")) {
+            return msgPos;
+        }
+
+        msgPos = strIndexOf(stack, message, msgPos + 1);
+    }
+
+    return -1;
+}
+
+/**
  * Parse the given strack string into a structured object
  * @param stack - The raw stack string
+ * @param message - The message of the error it is the stack of, when that is known. It is then told apart
+ * from the frames by its own text rather than by the first line that looks like one, which a message may
+ * have too (one quoting another error's stack, say); and a stack that does not start with it, as no stack
+ * of Firefox or Safari does, is all frames.
  * @returns - The parsed stack object
  */
-export function parseStack(stack: string | undefined): IParsedStack {
+export function parseStack(stack: string | undefined, message?: string): IParsedStack {
     let theStack = stack;
     let theMessage: string = null;
     let theName: string = null;
@@ -42,15 +76,34 @@ export function parseStack(stack: string | undefined): IParsedStack {
 
     function _parseStackDetail() {
         if (!isParsed) {
-            let lines = isString(stack) ? stack.split("\n") : [];
+            let lines = isString(stack) ? strSplit(stack, "\n") : [];
             let linesLen = lines.length;
             let idx = 0;
             let startLine = -1;
             let lastLine = -1;
+            let hasHeader = false;
+
+            if (message && linesLen) {
+                // Lines only of a string
+                let msgPos = _headerPos(stack as string, message);
+                if (msgPos >= 0) {
+                    hasHeader = true;
+                    theName = msgPos > 0 ? strSubstring(stack, 0, msgPos - 2) : null;
+                    theMessage = message;
+                    idx = strSplit(message, "\n").length;
+                } else if (!rAnyStackLine.test(stack)) {
+                    // Firefox and Safari: a frame a line ("name@url:line:column"), and no message
+                    hasHeader = true;
+                    theMessage = message;
+                    startLine = 0;
+                    lastLine = idx = linesLen;
+                }
+            }
+
             while (idx < linesLen) {
                 let line = lines[idx];
                 if (rIsStackDetailLine.test(line)) {
-                    if (!theMessage) {
+                    if (!hasHeader && !theMessage) {
                         // Message was all lines before this one
                         theMessage = arrSlice(lines, 0, idx).join("\n");
                     }
@@ -60,8 +113,8 @@ export function parseStack(stack: string | undefined): IParsedStack {
                     }
 
                     lastLine = idx;
-                } else if (theMessage) {
-                    trailingMessage = lines.slice(idx).join("\n");
+                } else if (hasHeader ? startLine >= 0 : theMessage) {
+                    trailingMessage = arrSlice(lines, idx).join("\n");
                     break;
                 }
 
@@ -71,17 +124,17 @@ export function parseStack(stack: string | undefined): IParsedStack {
             stackLines = [];
             if (startLine >= 0) {
                 stackLines = arrSlice(lines, startLine, lastLine + 1);
-            } else {
+            } else if (!hasHeader) {
                 // No stack so everything is the message
                 theMessage = arrSlice(lines).join("\n");
             }
 
             isParsed = true;
 
-            let nameIdx = strIndexOf(theMessage, ": ");
+            let nameIdx = hasHeader ? -1 : strIndexOf(theMessage, ": ");
             if (nameIdx >= 0) {
                 // Simple validation to ensure we really have a leading "name"
-                if (/^\w*:\s/.test(theMessage.substring(0, nameIdx + 2))) {
+                if (/^\w*:\s/.test(strSubstring(theMessage, 0, nameIdx + 2))) {
                     theName = strSubstring(theMessage, 0, nameIdx);
                     theMessage = strSubstring(theMessage, nameIdx + 2);
                 }
@@ -168,7 +221,7 @@ export function parseStack(stack: string | undefined): IParsedStack {
                 return () => {
                     _parseStackDetail();
                     if (trailingMessage) {
-                        let trailLines = trailingMessage.split("\n");
+                        let trailLines = strSplit(trailingMessage, "\n");
                         for (let lp = 0; lp < trailLines.length; lp++) {
                             if (rInnerException.test(trailLines[lp])) {
                                 trailLines = arrSlice(trailLines, 0, lp);

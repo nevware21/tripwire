@@ -7,10 +7,11 @@
  */
 
 import * as path from "path";
-import * as fs from "fs";
+import { _browserFile, _isFile, _ownBrowserReplacement } from "./browserPackage";
 import { _getRunnerUiUrl } from "./ui";
 import { spawn } from "child_process";
 import { brightCyan, cyan } from "@nevware21/chromacon";
+import { runnerNow } from "../shared/timers";
 import { _startBrowserRunnerSession } from "./browserRunner";
 
 export type IBrowserWorkerModuleGraph = { modules: Record<string, string>, entryIds: string[], tripwireModuleId: string, coverageOnlyIds: string[], moduleUrls: Record<string, string>, rawAssets: Record<string, string>, elapsedMs: number };
@@ -65,7 +66,7 @@ function _openExternalBrowser(url: string) {
 }
 
 export async function _runInteractiveBrowserTarget(target: string, graphBuilders: IGraphBuilders, parsed: any, launchMode: string) {
-    const testsStart = Date.now();
+    const testsStart = runnerNow();
     const session = await _startBrowserRunnerSession(graphBuilders, parsed);
     const targetUrl = _getRunnerUiUrl(session.server.url || "", target === "worker" ? "worker" : "browser");
 
@@ -91,7 +92,7 @@ export async function _runInteractiveBrowserTarget(target: string, graphBuilders
         // process alive indefinitely, so without this an otherwise-finished interactive
         // session (the user clicked Finish) would never let the CLI process exit on its own.
         session.dispose();
-        return { summary: result.summary, testMs: Date.now() - testsStart, reportMs: 0 };
+        return { summary: result.summary, testMs: runnerNow() - testsStart, reportMs: 0 };
     } catch (e) {
         await Promise.resolve(session.server.stop());
         session.dispose();
@@ -99,16 +100,21 @@ export async function _runInteractiveBrowserTarget(target: string, graphBuilders
     }
 }
 
-function _isFile(filePath: string): boolean {
-    try {
-        // eslint-disable-next-line security/detect-non-literal-fs-filename
-        return fs.statSync(filePath).isFile();
-    } catch (e) {
-        return false;
-    }
+/**
+ * The file a page is given for a module another one requires.
+ * @param spec - What is required.
+ * @param moduleId - The file of the module that requires it.
+ * @param cwd - The project's folder, searched after the module's own.
+ * @returns The file, or false when its package gives a browser a module of nothing in its place.
+ * @throws When there is none.
+ */
+export function _resolveBrowserDependency(spec: string, moduleId: string, cwd: string): string | false {
+    const replacement = _ownBrowserReplacement(spec, moduleId);
+
+    return replacement !== undefined ? replacement : _browserFile(spec, _resolveDependency(spec, moduleId, cwd));
 }
 
-export function _resolveBrowserDependency(spec: string, moduleId: string, cwd: string): string {
+function _resolveDependency(spec: string, moduleId: string, cwd: string): string {
     try {
         return require.resolve(spec, {
             paths: [path.dirname(moduleId), cwd]

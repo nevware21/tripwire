@@ -149,20 +149,81 @@ describe("codecov reports", function () {
     });
 
     describe("NycCoverageReporter", () => {
-        it("writes the browser coverage without the embedded sources and reports it", () => {
-            const file = path.join(scratch, "src", "a.js");
+        // Two statements, from lines 12 and 13 of a.ts, with the map that says so
+        function mapped(file: string, hits: number): any {
+            return Object.assign(covered(file, hits), { inputSourceMap: { version: 3, names: [], sources: [ "a.ts" ], sourcesContent: [ "huge source" ], mappings: "AAWA;AACA" } });
+        }
+
+        function writtenTo(...dir: string[]): any {
+            return JSON.parse(fs.readFileSync(path.join(scratch, ...dir, "coverage-final.json"), "utf8"));
+        }
+
+        it("writes the browser coverage with the positions of the source files and reports it", () => {
+            const source = path.join(scratch, "src", "a.ts");
+            const plain = path.join(scratch, "src", "b.js");
             const data: any = {};
-            data[file] = Object.assign(covered(file, 3), { inputSourceMap: { version: 3, sources: [ "a.ts" ], sourcesContent: [ "huge source" ], mappings: "AAAA" } });
-            data[path.join(scratch, "src", "b.js")] = covered(path.join(scratch, "src", "b.js"), 0);
+            data[path.join(scratch, "src", "a.js")] = mapped(path.join(scratch, "src", "a.js"), 3);
+            data[plain] = covered(plain, 0);
 
             const run = captureConsole(() => new NycCoverageReporter([ "json-summary" ]).write(data, scratch, "browser"));
 
-            const written = JSON.parse(fs.readFileSync(path.join(scratch, "coverage", "browser", "coverage-final.json"), "utf8"));
-            assert.isUndefined(written[file].inputSourceMap.sourcesContent, "the sources are stripped");
-            assert.deepEqual(written[file].inputSourceMap.sources, [ "a.ts" ], "the rest of the map is kept");
-            assert.deepEqual(written[file].s, { 0: 3, 1: 0 });
+            const written = writtenTo("coverage", "browser");
+            assert.deepEqual(Object.keys(written).sort(), [ source, plain ]);
+            assert.equal(written[source].path, source);
+            assert.deepEqual([ written[source].statementMap[0].start.line, written[source].statementMap[1].start.line ], [ 12, 13 ]);
+            assert.isUndefined(written[source].inputSourceMap, "there is nothing left to map");
+            assert.deepEqual(written[source].s, { 0: 3, 1: 0 });
+            assert.equal(written[plain].statementMap[0].start.line, 1, "a file without a map keeps its own positions");
             assert.includes(run.logs.join("\n"), "coverage-final.json");
-            assert.isTrue(fs.existsSync(path.join(scratch, "coverage", "browser", "report", "coverage-summary.json")), "the report was generated");
+            assert.deepEqual(run.warnings, []);
+            assert.deepEqual(fs.readdirSync(path.join(scratch, "coverage", "browser", "report")), [ "coverage-summary.json" ], "the report that was asked for, and no other");
+        });
+
+        it("leaves nyc's json report in place when it was asked for", () => {
+            const data: any = {};
+            data[path.join(scratch, "src", "a.js")] = mapped(path.join(scratch, "src", "a.js"), 1);
+
+            captureConsole(() => new NycCoverageReporter([ "json" ]).write(data, scratch, "browser"));
+
+            assert.deepEqual(writtenTo("coverage", "browser", "report"), writtenTo("coverage", "browser"));
+        });
+
+        it("writes to the coverage folder it is given, over what an earlier run wrote", () => {
+            const first: any = {};
+            first[path.join(scratch, "src", "old.js")] = covered(path.join(scratch, "src", "old.js"), 1);
+            const second: any = {};
+            second[path.join(scratch, "src", "new.js")] = covered(path.join(scratch, "src", "new.js"), 1);
+
+            captureConsole(() => {
+                new NycCoverageReporter([ "json-summary" ], "out/esnext").write(first, scratch, "worker");
+                new NycCoverageReporter([ "json-summary" ], path.join(scratch, "out", "esnext")).write(second, scratch, "worker");
+            });
+
+            assert.deepEqual(Object.keys(writtenTo("out", "esnext", "worker")), [ path.join(scratch, "src", "new.js") ]);
+            assert.isFalse(fs.existsSync(path.join(scratch, "coverage")));
+        });
+
+        it("writes the positions of the compiled code, and says so, when nyc gives no report", () => {
+            const file = path.join(scratch, "src", "a.js");
+            const data: any = {};
+            data[file] = mapped(file, 3);
+
+            const run = captureConsole(() => new NycCoverageReporter([ "no-such-reporter-anywhere" ]).write(data, scratch, "browser"));
+
+            const written = writtenTo("coverage", "browser");
+            assert.equal(written[file].statementMap[0].start.line, 1);
+            assert.deepEqual(written[file].inputSourceMap.sources, [ "a.ts" ], "with the map to follow");
+            assert.isUndefined(written[file].inputSourceMap.sourcesContent, "the sources are stripped");
+            assert.includes(run.warnings.join("\n"), "The positions in the browser coverage file are those of the compiled code: mapping them back to the source files takes nyc.");
+        });
+
+        it("removes its temporary folder", () => {
+            const left = () => fs.readdirSync(os.tmpdir()).filter((name) => name.indexOf("tripwire-coverage-") === 0).length;
+            const before = left();
+
+            captureConsole(() => new NycCoverageReporter([ "json-summary" ]).write({}, scratch, "browser"));
+
+            assert.equal(left(), before);
         });
 
         it("writes worker coverage to its own folder, with the text reporter by default", () => {
