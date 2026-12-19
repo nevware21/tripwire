@@ -6,7 +6,7 @@
  * Licensed under the MIT license.
  */
 
-import { arrForEach, isArray, isNumber, isObject, isPrimitive, isStrictNullOrUndefined, isString, isSymbol, objGetOwnPropertyDescriptor, objGetPrototypeOf, objHasOwnProperty } from "@nevware21/ts-utils";
+import { arrSome, isArray, isNumber, isObject, isPrimitive, isStrictNullOrUndefined, isString, isSymbol, objGetOwnPropertyDescriptor, objGetPrototypeOf, objHasOwnProperty } from "@nevware21/ts-utils";
 import { deepEqualsFunc, equalsFunc } from "./equal";
 import { IPropertyResultOp } from "../interface/ops/IPropertyResultOp";
 import { propertyResultOp } from "../ops/propertyResultOp";
@@ -35,15 +35,7 @@ function _isPropertyDescriptor(value: any): value is PropertyDescriptor {
         return false;
     }
 
-    let result = false;
-    arrForEach(PROPERTY_DESCRIPTOR_KEYS, (key) => {
-        if (key in value) {
-            result = true;
-            return -1;
-        }
-    });
-
-    return result;
+    return arrSome(PROPERTY_DESCRIPTOR_KEYS, (key) => key in value);
 }
 
 function _checkPropertyExists(target: any, name: string | symbol | number): boolean {

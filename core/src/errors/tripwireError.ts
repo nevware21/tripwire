@@ -128,11 +128,9 @@ export const TripwireError = createCustomError<TripwireErrorConstructor>("Tripwi
             stackStart = (isArray(args[3]) ? arrSlice(args[3]) : [args[3]]) || [];
         }
 
-        // Read self.stack now, while self.message/name are still Error.prototype's
-        // defaults -- _setMessage() below replaces self.message with a getter that
-        // (via orgStackDetail) depends on this same stack string, so if the native
-        // stack hasn't been resolved yet, V8's lazy stack formatter calling
-        // self.toString() -> self.message would recurse back into this same chain.
+        // Both read now, before _setMessage() below gives self its final message: the wording it was
+        // given, and the stack captured with it, whose copy of that wording orgStackDetail is told apart by
+        let _ownMessage = self.message;
         let _fullStack = self.stack;
 
         objDefineProps(self, {
@@ -144,9 +142,9 @@ export const TripwireError = createCustomError<TripwireErrorConstructor>("Tripwi
             }
         });
 
-        let orgStackDetail = getLazy(() => parseStack(_fullStack));
+        let orgStackDetail = getLazy(() => parseStack(_fullStack, _ownMessage));
         _setMessage(self, () => {
-            return orgStackDetail.v.message;
+            return _ownMessage || orgStackDetail.v.message;
         });
 
         if (isOwnInstance) {

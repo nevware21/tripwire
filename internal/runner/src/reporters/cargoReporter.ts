@@ -11,6 +11,7 @@ import { IListener, IListenerContext, INotifyResult, INotificationManager, IRemo
 import { bold, brightBlue, cyan, gray, green, red, yellow } from "@nevware21/chromacon";
 import { formatDuration } from "./formatters";
 import { IReporterConsole, IReporterTestRecord, _buildTestRecord } from "./_reporterRecord";
+import { failureFrames, failureMessage } from "../shared/failureStack";
 import { getSuitePartsFromNode } from "../shared/suiteNames";
 
 /**
@@ -104,18 +105,17 @@ function _shortenPath(location: string): string {
     return result;
 }
 
+/** How far down a stack to look for a frame that names a file. */
+var _MAX_LOCATION_FRAMES = 50;
+
 /**
  * Pulls `file:line:col` out of the first stack frame that looks like a real source location, for
  * the rustc-style `--> ` line. Returns `""` when there is nothing usable, in which case the
  * caller simply omits the line rather than printing a placeholder.
  */
 function _firstLocation(error: Error | undefined): string {
-    if (!error || !error.stack) {
-        return "";
-    }
-
-    var lines = error.stack.split("\n");
-    for (var lp = 1; lp < lines.length; lp++) {
+    var lines = failureFrames(error, _MAX_LOCATION_FRAMES);
+    for (var lp = 0; lp < lines.length; lp++) {
         // Both the "at fn (path:line:col)" and bare "at path:line:col" frame shapes.
         var match = /\(?([^()\s]+:\d+:\d+)\)?\s*$/.exec(lines[lp]);
         if (match && match[1] && match[1].indexOf(":") !== -1) {
@@ -211,7 +211,7 @@ export function createCargoReporter(options?: ICargoReporterOptions): { listener
         _console.error("---- " + cargoPath + " ----");
 
         var error = record.error;
-        var message = error ? (error.message || String(error)) : "test failed";
+        var message = error ? failureMessage(error) : "test failed";
 
         _console.error(red(bold("error")) + ": " + message.split("\n")[0]);
 

@@ -79,7 +79,8 @@ export function _spawnNycReport(cwd: string, reportArgs: string[], label: string
             console.warn("nyc report failed for " + label + " with exit code " + result.status + ".");
         }
 
-        return result.status || 0;
+        // No status when the process was ended by a signal, or could not start
+        return result.status === null ? 1 : result.status;
     } catch (e: any) {
         console.warn("Unable to run nyc report for " + label + ": " + (e && e.message ? e.message : String(e)));
         return 1;

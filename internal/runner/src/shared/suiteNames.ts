@@ -56,6 +56,62 @@ export function getSuitePartsFromNode(node: any): string[] {
 }
 
 /**
+ * The full title of the test a listener's context is of -- its suites' and its own joined with " > " -- or
+ * of the hook and its suite.
+ */
+export function getRunningTitle(ctx: any): string {
+    const parts = getSuitePartsFromNode(ctx.suite);
+    if (ctx.hook) {
+        const name = ctx.hook.name ? "the hook \"" + ctx.hook.name + "\"" : "a hook";
+        return parts.length ? name + " of " + parts.join(" > ") : name;
+    }
+
+    parts.push((ctx.test && ctx.test.description) || "(unnamed test)");
+
+    return parts.join(" > ");
+}
+
+/** Which test, or hook, is running, as a run's listener events tell it: see {@link watchRunning}. */
+export interface IRunningWatch {
+    /** Given the context of a test's, or a hook's, start event. */
+    start(ctx: any): void;
+
+    /**
+     * Given the context of a test's, or a hook's, done event.
+     * @returns The context of the test that runs on, or null when nothing does.
+     */
+    done(ctx: any): any;
+}
+
+/**
+ * Follows a run's test and hook events, for a listener that names what is running. A test's own
+ * `beforeEach` and `afterEach` hooks start and end inside its events, as the hooks of its attempt (their
+ * context names the test too), so when one of them ends the test is running again, not nothing: its body
+ * is still to run, or its done event still to come. A `before` or `after` hook names no test.
+ */
+export function watchRunning(): IRunningWatch {
+    // The start context of the test whose events are open, which runs again as one of its hooks ends: the
+    // test's own, rather than one made from the hook's, so that it does not hang on the suite core gives a
+    // hook (the test's, as it is)
+    let testCtx: any = null;
+
+    return {
+        start: (ctx) => {
+            if (!ctx.hook) {
+                testCtx = ctx;
+            }
+        },
+        done: (ctx) => {
+            if (!ctx.hook) {
+                testCtx = null;
+            }
+
+            return ctx.hook && ctx.test ? testCtx : null;
+        }
+    };
+}
+
+/**
  * A suite title part as it goes into a key: always a string, and never a name that reaches an
  * object's prototype (`__proto__`, `constructor` or `prototype`, see ts-utils' isUnsafePropKey).
  * The keys index the interactive page's maps of suites and tests, so a suite titled "__proto__"

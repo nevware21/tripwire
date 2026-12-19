@@ -36,6 +36,22 @@ export function resolveUrl(relativePath: any) {
     return new URL(pathStr, (globalThis.location && globalThis.location.href) || "/").toString();
 }
 
+/**
+ * The origin a message between the runner's page and its test frame is posted to: "/", the sender's own,
+ * so that a page on another site holding either -- a frame of its own around them -- never receives one.
+ */
+export const OWN_ORIGIN = "/";
+
+/**
+ * Whether `evt` came from the window `from`, on this page's own origin: the runner's page and its test
+ * frame hear each other alone, never another window, nor the page of another site that framed one.
+ */
+export function isOwnMessage(evt: MessageEvent, from: any): boolean {
+    const origin = globalThis.location && globalThis.location.origin;
+
+    return !!evt && !!from && evt.source === from && !!origin && evt.origin === origin;
+}
+
 export function formatCount(value: any, singular: any, plural: any) {
     return value + " " + (value === 1 ? singular : plural);
 }

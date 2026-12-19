@@ -7,7 +7,19 @@
  */
 
 import { bold, gray, red } from "@nevware21/chromacon";
+import { arrForEach } from "@nevware21/ts-utils";
+import { failureLines } from "../shared/failureStack";
 import { IReporterTestRecord } from "./_reporterRecord";
+
+/**
+ * Prints what a test failed with, beneath its title: the message and where it failed.
+ * @internal
+ */
+export function _printFailureLines(console: { error(msg: string): void }, error: any): void {
+    arrForEach(failureLines(error), (line) => {
+        console.error("     " + gray(line));
+    });
+}
 
 /**
  * Prints a numbered "Failures:" block (title, message, abbreviated stack) for every failed/
@@ -30,18 +42,7 @@ export function _printFailureDetails(
     for (var i = 0; i < failures.length; i++) {
         var failure = failures[i];
         console.error("  " + red((i + 1) + ") " + failure.fullTitle));
-        if (failure.error) {
-            var errMsg = failure.error.message || String(failure.error);
-            var stack = failure.error.stack;
-            console.error("     " + gray(errMsg));
-            if (stack) {
-                // Print abbreviated stack (skip the first line which duplicates message).
-                var lines = stack.split("\n");
-                for (var j = 1; j < lines.length && j <= 5; j++) {
-                    console.error("     " + gray(lines[j]));
-                }
-            }
-        }
+        _printFailureLines(console, failure.error);
         console.log("");
     }
 }

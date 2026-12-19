@@ -28,12 +28,21 @@ describe("ux frame mode", function () {
     const g = globalThis as any;
     const saved: { [name: string]: any } = {};
     let posted: any[];
+    // The origin each message in posted was sent to, kept apart so that no message's own fields hide it
+    let postedTo: string[];
     let listeners: { [type: string]: (evt: any) => void };
     let frameWindow: any;
     // What the stopped suite ran, and how many more of its runs ask to stop
     let cleanedUp: string[] = [];
     let stopsLeft = 0;
     let orgConsole: { [level: string]: any };
+
+    const ORIGIN = "http://localhost:4321";
+
+    // A message from the runner's page: the frame's parent, on the frame's own origin
+    function send(data: any, from?: { source?: any, origin?: string }): void {
+        listeners.message({ data: data, source: from && "source" in from ? from.source : frameWindow.parent, origin: from && from.origin || ORIGIN });
+    }
 
     const PAYLOAD = {
         tripwireModuleId: "/tripwire",
@@ -83,7 +92,7 @@ describe("ux frame mode", function () {
                 tw.it("asks to stop", () => {
                     if (stopsLeft > 0) {
                         stopsLeft--;
-                        listeners.message({ data: { kind: "stop" } });
+                        send({ kind: "stop" });
                     }
                 });
                 tw.it("runs unless stopped", () => {
@@ -94,6 +103,18 @@ describe("ux frame mode", function () {
         win.__tripwireDefine__("/src/extra", (_require: any, module: any) => {
             module.exports = "loaded for coverage";
         });
+    }
+
+    // Lets every timer, and the work it queues, run: a run the frame starts posts its events as microtasks,
+    // and its runDone from a 0ms timer, so one that had started would have posted them by now
+    async function settle(): Promise<void> {
+        for (let round = 0; round < 3; round++) {
+            for (let lp = 0; lp < 10; lp++) {
+                await new Promise((resolve) => setImmediate(resolve));
+            }
+
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
     }
 
     async function waitFor(kind: string): Promise<any> {
@@ -130,20 +151,26 @@ describe("ux frame mode", function () {
 
     beforeEach(() => {
         posted = [];
+        postedTo = [];
         listeners = {};
         [ "window", "fetch", "location" ].forEach((name) => {
             saved[name] = g[name];
         });
 
         frameWindow = {
-            parent: { postMessage: (msg: any, origin: string) => posted.push(Object.assign({ origin: origin }, msg)) },
+            parent: {
+                postMessage: (msg: any, origin: string) => {
+                    posted.push(msg);
+                    postedTo.push(origin);
+                }
+            },
             addEventListener: (type: string, fn: (evt: any) => void) => {
                 listeners[type] = fn;
             }
         };
         defineModules(frameWindow);
         g.window = frameWindow;
-        g.location = { href: "http://localhost:4321/__tripwire__/test-frame" };
+        g.location = { href: ORIGIN + "/__tripwire__/test-frame", origin: ORIGIN };
 
         // The frame sends the console to the page for good
         orgConsole = { log: console.log, info: console.info, warn: console.warn, error: console.error };
@@ -167,7 +194,7 @@ describe("ux frame mode", function () {
 
         const ready = posted[0];
         assert.equal(ready.kind, "ready");
-        assert.equal(ready.origin, "*");
+        assert.equal(postedTo[0], "/", "to the runner's page alone, on the frame's own origin");
         assert.includes(JSON.stringify(ready.discovery), "frame suite");
         assert.includes(JSON.stringify(ready.discovery), "fails");
         assert.isFunction(listeners.message);
@@ -177,7 +204,7 @@ describe("ux frame mode", function () {
         await initialize(PAYLOAD);
         frameWindow.__coverage__ = { "a.js": {} };
 
-        listeners.message({ data: { kind: "run", selection: {} } });
+        send({ kind: "run", selection: {} });
         const done = await waitFor("runDone");
 
         assert.equal(done.summary.total, 2);
@@ -204,7 +231,7 @@ describe("ux frame mode", function () {
     it("sends the reporter's console output to the page", async () => {
         await initialize(Object.assign({}, PAYLOAD, { settings: { reporter: [ "spec" ], slow: 10, trace: true } }));
 
-        listeners.message({ data: { kind: "run" } });
+        send({ kind: "run" });
         await waitFor("runDone");
 
         const logged = posted.filter((msg) => msg.kind === "log").map((msg) => msg.message).join("\n");
@@ -214,7 +241,7 @@ describe("ux frame mode", function () {
     it("runs only the selected test", async () => {
         await initialize(PAYLOAD);
 
-        listeners.message({ data: { kind: "run", selection: { testTitle: "frame suite > passes" } } });
+        send({ kind: "run", selection: { testTitle: "frame suite > passes" } });
         const done = await waitFor("runDone");
 
         assert.equal(done.summary.passed, 1);
@@ -224,7 +251,7 @@ describe("ux frame mode", function () {
     it("stops at the first failure with bail", async () => {
         await initialize(Object.assign({}, PAYLOAD, { entryIds: [ "/test/failFirst" ], settings: { reporter: [ "dot" ], bail: true } }));
 
-        listeners.message({ data: { kind: "run" } });
+        send({ kind: "run" });
         const done = await waitFor("runDone");
 
         assert.equal(done.summary.failed, 1);
@@ -236,7 +263,7 @@ describe("ux frame mode", function () {
         stopsLeft = 1;
         await initialize(Object.assign({}, PAYLOAD, { entryIds: [ "/test/stopper" ] }));
 
-        listeners.message({ data: { kind: "run" } });
+        send({ kind: "run" });
         const done = await waitFor("runDone");
 
         assert.deepEqual(cleanedUp, [ "afterEach", "after" ], "the after hooks ran; the test after the Stop did not");
@@ -247,7 +274,7 @@ describe("ux frame mode", function () {
         // Run Again, in the same frame: the Stop was the last run's alone
         posted = [];
         cleanedUp = [];
-        listeners.message({ data: { kind: "run" } });
+        send({ kind: "run" });
         const again = await waitFor("runDone");
 
         assert.deepEqual(cleanedUp, [ "afterEach", "ran", "afterEach", "after" ]);
@@ -259,8 +286,8 @@ describe("ux frame mode", function () {
     it("stops a run the page asks it to stop", async () => {
         await initialize(PAYLOAD);
 
-        listeners.message({ data: { kind: "run" } });
-        listeners.message({ data: { kind: "stop" } });
+        send({ kind: "run" });
+        send({ kind: "stop" });
         const done = await waitFor("runDone");
 
         assert.equal(done.summary.passed, 0, "nothing ran once stopped");
@@ -269,10 +296,26 @@ describe("ux frame mode", function () {
     it("ignores a message that is not for it", async () => {
         await initialize(PAYLOAD);
 
-        listeners.message({ data: null });
-        listeners.message({ data: { other: true } });
+        send(null);
+        send({ other: true });
 
         assert.deepEqual(posted.map((msg) => msg.kind), [ "ready" ]);
+    });
+
+    it("runs for the runner's page alone: its parent, on its own origin", async () => {
+        await initialize(PAYLOAD);
+
+        // Another site's page that framed it, a window it opened, or no window at all
+        send({ kind: "run" }, { origin: "https://attacker.example" });
+        send({ kind: "run" }, { source: { postMessage: () => {} } });
+        send({ kind: "run" }, { source: null });
+        await settle();
+        assert.deepEqual(posted.map((msg) => msg.kind), [ "ready" ], "nothing ran, and nothing more was sent");
+
+        send({ kind: "run" });
+        const done = await waitFor("runDone");
+        assert.equal(done.summary.total, 2, "the runner's page is heard");
+        assert.deepEqual(postedTo.filter((to) => to !== "/"), [], "everything went to its own origin alone");
     });
 
     it("reports a payload it cannot fetch", async () => {
@@ -291,7 +334,7 @@ describe("ux frame mode", function () {
         delete frameWindow.__tripwireModuleLoadErrors__;
         await initialize(PAYLOAD);
         frameWindow.__tripwireModuleLoadErrors__ = [ "/test/late.js" ];
-        listeners.message({ data: { kind: "run" } });
+        send({ kind: "run" });
 
         assert.includes((await waitFor("runError")).error, "Failed to load 1 module script(s): /test/late.js");
     });

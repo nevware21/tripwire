@@ -65,7 +65,8 @@ and the lock files that decide how imports resolve -- together with the emitted 
 directory inside the project's `node_modules` (see [compile caching](./test-runner.md#compile-caching)
 for where, and for the no-`node_modules` fallback). It also records whether this run type-checked.
 
-**A repeat run over an unchanged tree.** The runner verifies the manifest, which costs about 50 ms,
+**A repeat run over an unchanged tree.** The runner verifies the manifest, which costs about 25 ms
+(the project's own files are read; a file in `node_modules` is checked by its size and times),
 finds that nothing changed, and reuses last run's output. If last run type-checked cleanly, so has
 this one -- same inputs, same verdict -- so no `Program` is built and no checker runs. The run prints
 `Compile cache: reused -- nothing changed, type-check skipped`, and what remains is the tests. In the
@@ -342,7 +343,7 @@ What the tables show, and no more than they show:
 This table is not a harness arm and is not in the recorded results. It was run directly with the
 CLI from the `core` package directory in an earlier session on 2026-10-18, on the same machine, Node
 and `core/bin/tripwire.js` build as the recorded runs, with no other load on the machine. The
-command is the `core-node-tripwire` arm's, without the harness's `-- --trace-uncaught`.
+command is the `core-node-tripwire` arm's.
 These are the runner's own `Total elapsed` lines, whose clock starts after Node has loaded the CLI
 bundle, so they are not directly comparable with the harness wall times above (which include process
 start-up). All four runs reported `2734 passing  2 skipped` and exited 0.
@@ -425,19 +426,22 @@ for the CPU. The arms, as `--list` resolves them without coverage (`<node>` is t
 running the harness, and paths are shown relative to the repository root):
 
 ```text
-core-node-tripwire     (cwd core)      <node> core/bin/tripwire.js --type-check -p ./test/tsconfig.test.json ./test/src/!(browser|worker)/**/*.test.ts -- --trace-uncaught
+core-node-tripwire     (cwd core)      <node> core/bin/tripwire.js --type-check -p ./test/tsconfig.test.json ./test/src/!(browser|worker)/**/*.test.ts
 core-node-mocha        (cwd core)      <node> common/temp/node_modules/ts-mocha/bin/ts-mocha --type-check -p ./test/tsconfig.test.json ./test/src/!(browser|worker)/**/*.test.ts --trace-uncaught
 core-browser-tripwire  (cwd core)      <node> core/bin/tripwire.js --target browser --type-check -p ./test/tsconfig.test.json ./test/src/!(node|worker)/**/*.test.ts
 core-browser-karma     (cwd benchmark) <node> common/temp/node_modules/karma/bin/karma start internal/benchmark/karma/core.browser.conf.js --single-run
 core-worker-tripwire   (cwd core)      <node> core/bin/tripwire.js --target worker --type-check -p ./test/tsconfig.test.json ./test/src/!(node|browser)/**/*.test.ts
 core-worker-karma      (cwd benchmark) <node> common/temp/node_modules/karma/bin/karma start internal/benchmark/karma/core.worker.conf.js --single-run
-chai-node-tripwire     (cwd shim/chai) <node> core/bin/tripwire.js --type-check -p ./test/tsconfig.test.json ./test/src/!(browser|worker)/**/*.test.ts -- --trace-uncaught
+chai-node-tripwire     (cwd shim/chai) <node> core/bin/tripwire.js --type-check -p ./test/tsconfig.test.json ./test/src/!(browser|worker)/**/*.test.ts
 chai-node-mocha        (cwd shim/chai) <node> common/temp/node_modules/ts-mocha/bin/ts-mocha --type-check -p ./test/tsconfig.test.json ./test/src/!(browser|worker)/**/*.test.ts --trace-uncaught
 chai-browser-tripwire  (cwd shim/chai) <node> core/bin/tripwire.js --target browser --type-check -p ./test/tsconfig.test.json ./test/src/!(node|worker)/**/*.test.ts
 chai-browser-karma     (cwd benchmark) <node> common/temp/node_modules/karma/bin/karma start internal/benchmark/karma/chai.browser.conf.js --single-run
 chai-worker-tripwire   (cwd shim/chai) <node> core/bin/tripwire.js --target worker --type-check -p ./test/tsconfig.test.json ./test/src/!(node|browser)/**/*.test.ts
 chai-worker-karma      (cwd benchmark) <node> common/temp/node_modules/karma/bin/karma start internal/benchmark/karma/chai.worker.conf.js --single-run
 ```
+
+When the tables were recorded, the two node tripwire arms ended in `-- --trace-uncaught`, which tripwire
+took for a file pattern. It matched no file, so the same tests ran.
 
 Under `--coverage` (`npm run bench -- --list --coverage`), the four node arms are prefixed with
 `<node> node_modules/nyc/bin/nyc.js --cache --temp-dir internal/benchmark/.benchmark/nyc/<arm> --report-dir internal/benchmark/.benchmark/coverage/<arm> --reporter=json`,

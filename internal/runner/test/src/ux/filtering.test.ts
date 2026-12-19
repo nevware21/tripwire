@@ -210,7 +210,8 @@ describe("ux filtering", () => {
             assert.isTrue(filtering._shouldShowTestNode({ status: "running" }), "a running test may yet fail, and the user wants to watch it");
             assert.isFalse(filtering._shouldShowTestNode({ status: "passed" }));
             assert.isFalse(filtering._shouldShowTestNode({ status: "pending" }));
-            assert.isNotOk(filtering._shouldShowTestNode(null), "falsy -- callers only ever negate it");
+            assert.isFalse(filtering._shouldShowTestNode(null), "a boolean, not the node it was given");
+            assert.isFalse(filtering._shouldShowTestNode(undefined));
         });
     });
 

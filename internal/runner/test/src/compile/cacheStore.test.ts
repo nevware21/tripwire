@@ -9,11 +9,12 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { assert } from "@nevware21/tripwire";
+import { arrForEach, objAssign } from "@nevware21/ts-utils";
+import { assert, ITestContext } from "@nevware21/tripwire";
 import {
     buildInfoPath, checkProgramManifest, createProgramManifest, emitCacheKey, getCacheDir, hashFile, hashText,
-    lockSignatures, optionsFingerprint, pruneEmitCache, readEmitCache, readProgramManifest, resetCacheDirs, writeEmitCache,
-    writeProgramManifest
+    lockSignatures, optionsFingerprint, pruneEmitCache, readEmitCache, readProgramManifest, resetCacheDirs, rootsKey,
+    writeEmitCache, writeProgramManifest
 } from "../../../src/compile/cacheStore";
 import { tempIsTheMachines } from "../support/tempFolder";
 
@@ -277,6 +278,38 @@ describe("compile cacheStore", () => {
                 assert.equal(pruneEmitCache(dir, now - 2 * DAY, 7 * DAY, DAY), 0, "first sweep: nothing old enough yet");
                 assert.equal(pruneEmitCache(dir, now - 2 * DAY + 1000, 7 * DAY, DAY), -1, "a second sweep within the interval is skipped");
                 assert.equal(pruneEmitCache(dir, now, 7 * DAY, DAY), 1, "after the interval it sweeps again");
+            } finally {
+                _rm(dir);
+            }
+        });
+
+        it("should remove program manifests and build info no run has used within the age limit", () => {
+            // A run-scoped check keeps one of each for every set of files it was rooted at, so
+            // every glob no longer run leaves them behind
+            const dir = _tempDir("prune-program");
+            try {
+                const now = Date.now();
+                const file = path.join(dir, "a.ts");
+                fs.writeFileSync(file, "export const a = 1;", "utf8");
+                const projectPath = path.join(dir, "tsconfig.json");
+                const manifest = createProgramManifest("fp", [ file ], [ file ], [], true);
+                writeProgramManifest(dir, projectPath, manifest, [ file ]);
+                writeProgramManifest(dir, projectPath, manifest, [ file, projectPath ]);
+                const infoPath = buildInfoPath(dir, projectPath, "fp");
+                fs.mkdirSync(path.dirname(infoPath), { recursive: true });
+                fs.writeFileSync(infoPath, "{}", "utf8");
+
+                const old = new Date(now - 30 * DAY);
+                arrForEach(fs.readdirSync(path.join(dir, "program")), (name) => {
+                    fs.utimesSync(path.join(dir, "program", name), old, old);
+                });
+                fs.utimesSync(infoPath, old, old);
+
+                assert.isNotNull(readProgramManifest(dir, projectPath, "fp", [ file ]), "one is read, which marks it used");
+                assert.equal(pruneEmitCache(dir, now, 7 * DAY, 0), 2, "the other manifest and the build info");
+                assert.isNotNull(readProgramManifest(dir, projectPath, "fp", [ file ]), "the one read is kept");
+                assert.isNull(readProgramManifest(dir, projectPath, "fp", [ file, projectPath ]));
+                assert.isFalse(fs.existsSync(infoPath));
             } finally {
                 _rm(dir);
             }
@@ -635,6 +668,124 @@ describe("compile cacheStore", () => {
         it("should ignore a write with no cache directory", () => {
             writeProgramManifest(null, path.join(dir, "tsconfig.json"), _manifest());
             assert.isNull(readProgramManifest(null, path.join(dir, "tsconfig.json"), "fp"));
+        });
+
+        it("should keep a manifest for each set of roots a run-scoped check was rooted at", () => {
+            // Shared, each glob of `--type-check-scope run` replaced the other's, so a run alternating
+            // between two was always "rebuilt"
+            const projectPath = path.join(dir, "tsconfig.json");
+            const first = createProgramManifest("fp", [ a ], [ a ], [], true);
+            const second = createProgramManifest("fp", [ b ], [ b ], [], true);
+
+            writeProgramManifest(dir, projectPath, first, [ a ]);
+            writeProgramManifest(dir, projectPath, second, [ b ]);
+
+            assert.equal(readProgramManifest(dir, projectPath, "fp", [ a ]).signature, first.signature);
+            assert.equal(readProgramManifest(dir, projectPath, "fp", [ b ]).signature, second.signature);
+            assert.isNull(readProgramManifest(dir, projectPath, "fp"), "the project's own check keeps one of its own");
+        });
+
+        it("should treat a manifest of another shape as absent, rather than throw", () => {
+            // Hand-edited, or written by another version: a malformed entry threw out of the compile hook
+            const projectPath = path.join(dir, "tsconfig.json");
+            const good = _manifest();
+            const variants: any[] = [
+                objAssign({}, good, { locks: [ null ] }),
+                objAssign({}, good, { locks: [ [ "package.json" ] ] }),
+                objAssign({}, good, { files: [ [ a, 1 ] ] }),
+                objAssign({}, good, { files: "a.ts" }),
+                objAssign({}, good, { roots: [ 1 ] }),
+                objAssign({}, good, { fingerprint: null })
+            ];
+
+            writeProgramManifest(dir, projectPath, good);
+            assert.isNotNull(readProgramManifest(dir, projectPath, "fp"), "the manifest as it was written");
+            const stored = path.join(dir, "program", fs.readdirSync(path.join(dir, "program"))[0]);
+
+            arrForEach(variants, (variant) => {
+                const described = JSON.stringify(variant);
+                assert.isFalse(checkProgramManifest(variant, "fp", roots, lockSignatures(dir)).current, described);
+
+                fs.writeFileSync(stored, described, "utf8");
+                assert.isNull(readProgramManifest(dir, projectPath, "fp"), described);
+            });
+        });
+
+        it("should treat roots that differ only in a drive letter's case as the same", () => {
+            const lower = createProgramManifest("fp", [ "d:\\p\\a.ts" ], [ a ], [], true);
+            const upper = createProgramManifest("fp", [ "D:\\p\\a.ts" ], [ a ], [], true);
+
+            assert.equal(lower.signature, upper.signature, "the cached output is keyed by the signature");
+            assert.isTrue(checkProgramManifest(lower, "fp", [ "D:/p/a.ts" ], []).current);
+        });
+
+        it("should keep one cache for a project whichever case its drive letter is given in", function (this: ITestContext) {
+            if (process.platform !== "win32" || !/^[a-z]:/i.test(dir)) {
+                this.skip();
+            }
+
+            const flip = (value: string) => (value.charAt(0) === value.charAt(0).toLowerCase() ? value.charAt(0).toUpperCase() : value.charAt(0).toLowerCase()) + value.substring(1);
+            const projectPath = path.join(dir, "tsconfig.json");
+            writeProgramManifest(dir, projectPath, _manifest(), [ a ]);
+
+            assert.isNotNull(readProgramManifest(dir, flip(projectPath), "fp", [ flip(a) ]), "the manifest");
+            assert.equal(buildInfoPath(dir, flip(projectPath), "fp"), buildInfoPath(dir, projectPath, "fp"), "the build info");
+            assert.equal(rootsKey([ flip(a), b ]), rootsKey([ a, b ]), "the roots a check's build info is kept for");
+        });
+
+        describe("a dependency's files", () => {
+            let dep: string;
+
+            beforeEach(() => {
+                dep = path.join(dir, "node_modules", "dep", "index.d.ts");
+                fs.mkdirSync(path.dirname(dep), { recursive: true });
+                fs.writeFileSync(dep, "export declare const dep: number;", "utf8");
+            });
+
+            it("should record the size and times of a file in node_modules, and of no other", () => {
+                const manifest = createProgramManifest("fp", roots, [ a, dep ], [], true);
+
+                assert.equal(manifest.files[0].length, 2, "the project's own file is always read: " + JSON.stringify(manifest.files[0]));
+                assert.equal(manifest.files[1].length, 3, "the dependency's: " + JSON.stringify(manifest.files[1]));
+            });
+
+            it("should take a dependency's file as unchanged, without reading it, while its size and times are as recorded", () => {
+                const manifest = createProgramManifest("fp", roots, [ a, dep ], [], true);
+                // A digest it would not match, were the file read
+                manifest.files[1][1] = hashText("something else");
+
+                assert.isTrue(checkProgramManifest(manifest, "fp", roots, []).current);
+            });
+
+            it("should read a dependency's file again once its times change, and not count a touch as a change", () => {
+                const manifest = createProgramManifest("fp", roots, [ a, dep ], [], true);
+                const later = new Date(Date.now() + 60000);
+                fs.utimesSync(dep, later, later);
+
+                assert.isTrue(checkProgramManifest(manifest, "fp", roots, []).current, "the same content");
+
+                manifest.files[1][1] = hashText("something else");
+                const result = checkProgramManifest(manifest, "fp", roots, []);
+                assert.isFalse(result.current, "read, and found to differ");
+                assert.isTrue(result.reason.indexOf("index.d.ts") !== -1, result.reason);
+            });
+
+            it("should see a dependency's file rewritten with the same size and modified time", () => {
+                // An install may give a package's files the times its archive recorded: the change
+                // time is the one it cannot keep. A whole second, so that the time set back is exact
+                const archived = new Date(Math.floor(Date.now() / 1000) * 1000 - 60000);
+                fs.utimesSync(dep, archived, archived);
+                const manifest = createProgramManifest("fp", roots, [ a, dep ], [], true);
+                const before = fs.statSync(dep);
+
+                fs.writeFileSync(dep, "export declare const dap: number;", "utf8");
+                fs.utimesSync(dep, archived, archived);
+                const after = fs.statSync(dep);
+
+                assert.equal(after.size, before.size);
+                assert.equal(after.mtimeMs, before.mtimeMs);
+                assert.isFalse(checkProgramManifest(manifest, "fp", roots, []).current);
+            });
         });
     });
 

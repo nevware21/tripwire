@@ -9,6 +9,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { isFunction, isString } from "@nevware21/ts-utils";
+import { _withInlineMap } from "../execute/inlineMap";
 import { ICoverageInstrumenter } from "./interfaces";
 import { _userError } from "../internal/userError";
 
@@ -121,10 +122,15 @@ export class IstanbulCoverageInstrumenter implements ICoverageInstrumenter {
 
     instrument(source: string, moduleId: string, inputSourceMap?: any): string {
         const inst = this._load();
-        if (inputSourceMap) {
-            return inst.instrumentSync(source, moduleId, inputSourceMap);
-        }
-        return inst.instrumentSync(source, moduleId);
+        const code: string = inputSourceMap
+            ? inst.instrumentSync(source, moduleId, inputSourceMap)
+            : inst.instrumentSync(source, moduleId);
+
+        // The counters move every line, so the map the source came with is of no more use: this one starts
+        // from the instrumented text, and ends where that one did
+        const map = isFunction(inst.lastSourceMap) ? inst.lastSourceMap() : null;
+
+        return map ? _withInlineMap(code, map) : code;
     }
 
     getLastFileCoverage(): any {

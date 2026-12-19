@@ -8,36 +8,13 @@
 
 import { GenMapping, addMapping, setSourceContent, toEncodedMap } from "@jridgewell/gen-mapping";
 import { TraceMap, eachMapping, sourceContentFor } from "@jridgewell/trace-mapping";
-
-// eslint-disable-next-line security/detect-unsafe-regex
-const _inlineSourceMapCommentRe = /\r?\n?\/\/[#@][ \t]*sourceMappingURL=data:application\/json(?:;charset=[^;]+)?;base64,([A-Za-z0-9+/=]+)\s*$/m;
-
-// Matches *any* trailing sourceMappingURL comment, inline or external (eg. a pre-built
-// vendor .js dependency's own "//# sourceMappingURL=foo.js.map" reference to a sibling
-// file) -- used only by `_buildBundledModuleAsset`, which needs every chunk's own comment
-// gone (each chunk's map is instead re-homed into one composite map for the whole bundle;
-// see that function's doc comment), unlike `_extractAndShiftInlineSourceMap`'s inline-only
-// match above.
-const _anySourceMapCommentRe = /\r?\n?\/\/[#@][ \t]*sourceMappingURL=[^\r\n]*$/m;
+import { _findInlineMap, _withoutMapComment } from "./inlineMap";
+import { IServedModule } from "./stackPositions";
 
 /**
- * Extracts a module's inline base64 source map (if any), without the per-module-external-
- * file line-shift `_extractAndShiftInlineSourceMap` applies -- `_buildBundledModuleAsset`
- * computes its own, different offset (this module's actual position within the composite
- * bundle), so that unrelated +1 fudge doesn't apply here.
+ * The parameters of the function each module is wrapped in, which are what it has in place of Node's.
  */
-function _extractInlineSourceMap(source: string): any | null {
-    const match = source.match(_inlineSourceMapCommentRe);
-    if (!match) {
-        return null;
-    }
-
-    try {
-        return JSON.parse(Buffer.from(match[1], "base64").toString("utf8"));
-    } catch (e) {
-        return null;
-    }
-}
+export const _MODULE_PARAMS = "require, module, exports, global, globalThis, window, self, __filename, __dirname";
 
 /**
  * Counts newline characters in `text` -- used to track exactly which generated line each
@@ -84,18 +61,14 @@ function _countNewlines(text: string): number {
  * `generateSourceMaps` in execute.ts).
  */
 function _extractAndShiftInlineSourceMap(source: string): { jsWithoutInlineMap: string, map: any | null } {
-    const match = source.match(_inlineSourceMapCommentRe);
-    if (!match) {
+    const inline = _findInlineMap(source);
+    if (!inline) {
         return { jsWithoutInlineMap: source, map: null };
     }
 
-    try {
-        const mapJson = JSON.parse(Buffer.from(match[1], "base64").toString("utf8"));
-        mapJson.mappings = ";" + (mapJson.mappings || "");
-        return { jsWithoutInlineMap: source.slice(0, match.index), map: mapJson };
-    } catch (e) {
-        return { jsWithoutInlineMap: source, map: null };
-    }
+    inline.map.mappings = ";" + (inline.map.mappings || "");
+
+    return { jsWithoutInlineMap: source.slice(0, inline.index), map: inline.map };
 }
 
 /**
@@ -134,10 +107,13 @@ function _rewriteRequireIds(source: string, moduleUrls: Record<string, string>):
  * byte-compatible with the pre-refactor pipeline and is unaware that wrapping happens at
  * all. Must run strictly *after* coverage instrumentation, never before: istanbul's
  * reachability walk depends on the original absolute-path-keyed `require(...)` calls.
+ *
+ * @param served - Added to: where each module is in what is served.
  */
 export function _buildModuleAssetRegistry(
     instrumentedModules: Record<string, string>,
-    moduleUrls: Record<string, string>
+    moduleUrls: Record<string, string>,
+    served?: IServedModule[]
 ): Record<string, string> {
     const registry: Record<string, string> = {};
 
@@ -172,7 +148,11 @@ export function _buildModuleAssetRegistry(
             registry[mapUrl] = JSON.stringify(map);
         }
 
-        registry[url] = "__tripwireDefine__(" + JSON.stringify(url) + ", function(require, module, exports, global, globalThis, window, self, process, __filename, __dirname) {\n"
+        if (served) {
+            served.push({ moduleId, url, firstLine: 2, lines: _countNewlines(body) + 1, code: instrumentedModules[moduleId] });
+        }
+
+        registry[url] = "__tripwireDefine__(" + JSON.stringify(url) + ", function(" + _MODULE_PARAMS + ") {\n"
             + body
             + "\n});\n";
     }
@@ -206,11 +186,14 @@ export function _buildModuleAssetRegistry(
  * `.map` in the return value) when no module actually has an inline map to begin with (eg.
  * neither `--coverage` nor `--source-maps` was requested -- see `generateSourceMaps` in
  * execute.ts), so a plain speed-only bundle run pays nothing extra for this.
+ *
+ * @param served - Added to: where each module is in what is served.
  */
 export function _buildBundledModuleAsset(
     instrumentedModules: Record<string, string>,
     moduleUrls: Record<string, string>,
-    bundleUrl: string
+    bundleUrl: string,
+    served?: IServedModule[]
 ): { code: string, map: string | null } {
     const genMap = new GenMapping({ file: bundleUrl.slice(bundleUrl.lastIndexOf("/") + 1) });
     let bundleText = "";
@@ -226,10 +209,12 @@ export function _buildBundledModuleAsset(
         }
 
         const rewritten = _rewriteRequireIds(instrumentedModules[moduleId], moduleUrls);
-        const inlineMap = _extractInlineSourceMap(rewritten);
-        const body = rewritten.replace(_anySourceMapCommentRe, "");
+        const inline = _findInlineMap(rewritten);
 
-        const prologue = "__tripwireDefine__(" + JSON.stringify(url) + ", function(require, module, exports, global, globalThis, window, self, process, __filename, __dirname) {\n";
+        // Not even a package's own reference to the map beside it: each module's map is in the bundle's
+        const body = _withoutMapComment(rewritten);
+
+        const prologue = "__tripwireDefine__(" + JSON.stringify(url) + ", function(" + _MODULE_PARAMS + ") {\n";
         bundleText += prologue;
         nextGeneratedLine += _countNewlines(prologue);
         const bodyStartLine = nextGeneratedLine;
@@ -241,9 +226,13 @@ export function _buildBundledModuleAsset(
         bundleText += epilogue;
         nextGeneratedLine += _countNewlines(epilogue);
 
-        if (inlineMap) {
+        if (served) {
+            served.push({ moduleId, url: bundleUrl, firstLine: bodyStartLine, lines: nextGeneratedLine - bodyStartLine, code: instrumentedModules[moduleId] });
+        }
+
+        if (inline) {
             try {
-                const moduleTrace = new TraceMap(inlineMap);
+                const moduleTrace = new TraceMap(inline.map);
                 // A composite map needs one clean, unambiguous source name per module (many
                 // modules can share the same bare filename, eg. several "index.ts" -- the
                 // per-module external-map approach avoids this by giving each its own .map

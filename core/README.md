@@ -128,6 +128,7 @@ the same list.
 - Comprehensive support from ES5+ for broad browser compatibility, from IE9+
 - Tested in Node.js and headless Chrome (browser and Web Worker)
 - Full Web Worker support
+- The `tripwire` CLI needs Node.js 18 or later, and is tested on 18, 20, 22 and 24. The package's `engines` field does not say so, because the library itself still runs on older versions.
 
 ## Related Packages
 

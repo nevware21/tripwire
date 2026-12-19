@@ -2,12 +2,13 @@
  * @nevware21/tripwire
  * https://github.com/nevware21/tripwire
  *
- * Copyright (c) 2024 NevWare21 Solutions LLC
+ * Copyright (c) 2024-2026 NevWare21 Solutions LLC
  * Licensed under the MIT license.
  */
 
-import { objGetOwnPropertySymbols, objGetPrototypeOf } from "@nevware21/ts-utils";
+import { objDefine, objGetOwnPropertyDescriptor, objGetOwnPropertySymbols, objGetPrototypeOf, objHasOwnProperty } from "@nevware21/ts-utils";
 import { assert } from "../../../src/assert/assertClass";
+import { expect } from "../../../src/assert/expect";
 import { createAssertScope } from "../../../src/assert/assertScope";
 import { AssertInstHandlers } from "../../../src/assert/interface/IAssertInstHandlers";
 import { IAssertScope } from "../../../src/assert/interface/IAssertScope";
@@ -43,6 +44,53 @@ describe("assertScope", () => {
             // The cache lives on the table, as a non-enumerable symbol, so the table's own keys are untouched.
             assert.deepEqual(Object.keys(defs), ["answer"]);
             assert.equal(objGetOwnPropertySymbols(defs).length, 1);
+        });
+
+        it("gives each instance its table's operations as its own properties, sharing their getters", () => {
+            let scope = createAssertScope(createContext(42));
+            const defs: AssertScopeFuncDefs<any> = { answer: { scopeFn: answerFunc } };
+
+            let first = scope.createOperation<any>(defs);
+            let second = scope.createOperation<any>(defs);
+
+            // As in 0.1.8, when every instance defined its own: Object.keys() and hasOwnProperty() see them
+            assert.deepEqual(Object.keys(first), ["answer"]);
+            assert.isTrue(objHasOwnProperty(first, "answer"));
+            assert.strictEqual(objGetOwnPropertyDescriptor(first, "answer").get, objGetOwnPropertyDescriptor(second, "answer").get, "the getter is created once, for the table");
+
+            // What the table's prototype inherits stays inherited, as it was in 0.1.8
+            assert.isFalse(objHasOwnProperty(first, "fail"));
+            assert.isFalse(objHasOwnProperty(first, "fatal"));
+            assert.isTrue("fail" in first);
+
+            first.answer();
+            second.answer();
+            assert.equal(calls, 2);
+        });
+
+        it("never gives an instance one of Object's own names as its own", () => {
+            let scope = createAssertScope(createContext(42));
+            const defs: AssertScopeFuncDefs<any> = { answer: { scopeFn: answerFunc }, toString: { scopeFn: answerFunc } };
+
+            let inst = scope.createOperation<any>(defs);
+
+            assert.deepEqual(Object.keys(inst), ["answer"]);
+            assert.isFalse(objHasOwnProperty(inst, "toString"));
+            inst.toString();
+            assert.equal(calls, 1, "the table's own toString still runs, from the prototype");
+        });
+
+        it("lets an operation an instance owns be replaced on that instance alone", () => {
+            let scope = createAssertScope(createContext(42));
+            const defs: AssertScopeFuncDefs<any> = { answer: { scopeFn: answerFunc } };
+
+            let first = scope.createOperation<any>(defs);
+            let second = scope.createOperation<any>(defs);
+            objDefine(first, "answer", { v: "replaced" });
+
+            assert.equal(first.answer, "replaced");
+            second.answer();
+            assert.equal(calls, 1);
         });
 
         it("accepts a frozen or sealed definition table, which a read-only table used to be allowed to be", () => {
@@ -92,6 +140,36 @@ describe("assertScope", () => {
             assert.equal(target.existing, "kept");
             assert.equal(calls, 1);
             assert.equal(objGetOwnPropertySymbols(defs).length, 0, "a given object is decorated directly; the table carries no cache");
+        });
+
+        it("gives each step of an expect() chain its operations as its own, as in 0.1.8, and expect() itself none", () => {
+            const inst: any = expect([1]);
+            const has = (keys: string[], name: string) => keys.indexOf(name) !== -1;
+
+            // expect(x) itself owned none of its operations in 0.1.8 either
+            assert.deepEqual(Object.keys(inst), []);
+
+            const toKeys = Object.keys(inst.to);
+            for (const name of ["not", "be", "have", "deep", "include", "equal"]) {
+                assert.isTrue(has(toKeys, name), "expect(x).to owns " + name);
+            }
+
+            for (const name of ["fail", "fatal", "constructor", "toString"]) {
+                assert.isFalse(has(toKeys, name), "expect(x).to does not own " + name);
+            }
+
+            // Every step, however it is reached
+            assert.isTrue(has(Object.keys(inst.to.be), "above"));
+            assert.isTrue(has(Object.keys(inst.to.not), "equal"));
+            assert.isTrue(has(Object.keys(inst.to.have), "property"));
+            assert.isTrue(has(Object.keys(inst.to.deep), "equal"));
+            assert.isTrue(has(Object.keys(inst.to.have.own), "include"));
+            assert.isTrue(has(Object.keys(inst.is), "equal"));
+
+            // ...and each still works
+            expect([1]).to.have.lengthOf(1);
+            expect(5).to.be.above(1);
+            expect({ a: 1 }).to.deep.equal({ a: 1 });
         });
     });
 

@@ -8,7 +8,7 @@
 
 import * as vm from "vm";
 import { assert, expect } from "@nevware21/tripwire";
-import { addAssertionValues, formatAssertionValue, getAssertionValues } from "../../../src/shared/assertionValues";
+import { addAssertionValues, formatAssertionValue, getAssertionDetail, getAssertionValues } from "../../../src/shared/assertionValues";
 
 /**
  * The expected and actual values the interactive page shows beside a failed assertion. The browser
@@ -350,18 +350,130 @@ describe("assertionValues", () => {
         });
     });
 
+    /*
+     * What a failed assertion was doing, for the page's Details. The page reads a failure as its listener is
+     * notified of it, when core gives the error's own wording, so it is written from the error's props.
+     */
+    describe("getAssertionDetail", () => {
+        it("should describe a real failure from its props, and leave its message alone", () => {
+            const error = thrownBy(() => assert.equal("a", "b"));
+
+            assert.equal(getAssertionDetail(error), "running \"equal()\" with (\"a\") and props: {\"showDiff\":true,\"$exec\":\"equalsFunc\",\"expected\":\"b\"}");
+            assert.equal(error.message, "expected \"a\" to equal \"b\" ::: running \"equal()\" with (\"a\") and props: {\"showDiff\":true,\"$exec\":\"equalsFunc\",\"expected\":\"b\"}");
+        });
+
+        it("should name the chain that ran the operation", () => {
+            const error = thrownBy(() => expect([ 1, 2 ]).to.have.lengthOf(3));
+
+            assert.match(getAssertionDetail(error), /^running "to->have->lengthOf\(\)" with \(\[1,2\]\) and props: /);
+        });
+
+        it("should join the operation path, adding the operation where the path does not end with it", () => {
+            assert.equal(getAssertionDetail({ props: { operation: "equal()", opPath: [ "is", "equal()" ] } }), "running \"is->equal()\"");
+            assert.equal(getAssertionDetail({ props: { operation: "equal()", opPath: [ "to", "be" ] } }), "running \"to->be->equal()\"");
+            assert.equal(getAssertionDetail({ props: { operation: "equal()" } }), "running \"equal()\"");
+            assert.equal(getAssertionDetail({ props: { opPath: [ "to", "be" ] } }), "running \"to->be\"");
+        });
+
+        it("should write an actual value that is falsy", () => {
+            assert.equal(getAssertionDetail({ props: { operation: "isTrue()", actual: false } }), "running \"isTrue()\" with (false)");
+            assert.equal(getAssertionDetail({ props: { operation: "equal()", actual: 0, expected: "" } }), "running \"equal()\" with (0) and props: {\"expected\":\"\"}");
+        });
+
+        it("should write props that name no operation as they are", () => {
+            assert.equal(getAssertionDetail({ props: { actual: 1, expected: 2 } }), "{\"actual\":1,\"expected\":2}");
+        });
+
+        it("should never run a getter of the test's own", () => {
+            let ran = false;
+            const value = { get lazy() {
+                ran = true;
+                return 1;
+            } };
+
+            assert.equal(getAssertionDetail({ props: { operation: "equal()", actual: value } }), "running \"equal()\" with ({\"lazy\":[Getter]})");
+            assert.isFalse(ran);
+        });
+
+        it("should never run a getter or toString of an error of the test's own", () => {
+            const ran: string[] = [];
+            const operation = { name: "op", toString: () => {
+                ran.push("operation.toString");
+                return "op";
+            } };
+            const step = { name: "step", toString: () => {
+                ran.push("step.toString");
+                return "step";
+            } };
+            const props = { operation: operation, opPath: [ "to", step ], get expected() {
+                ran.push("expected");
+                return 1;
+            } };
+            const propsGetter = { get props() {
+                ran.push("props");
+                return props;
+            } };
+            const expected = "running \"to->" + formatAssertionValue(step) + "->" + formatAssertionValue(operation) + "\" and props: {\"expected\":[Getter]}";
+
+            assert.equal(getAssertionDetail(propsGetter), "");
+            assert.equal(getAssertionDetail({ props: props }), expected);
+            assert.deepEqual(ran, []);
+        });
+
+        it("should write no more of a huge operation or path than of a value", () => {
+            const huge = new Array(2000001).join("a");
+            assert.equal(getAssertionDetail({ props: { operation: huge } }), "running \"" + huge.substring(0, 1000) + "...\"");
+
+            const longPath: string[] = [];
+            for (let lp = 0; lp < 200000; lp++) {
+                longPath.push("step");
+            }
+
+            const detail = getAssertionDetail({ props: { operation: "lengthOf()", opPath: longPath } });
+            assert.isBelow(detail.length, 1200);
+            assert.match(detail, /^running "step->step->.*->\.\.\.->lengthOf\(\)"$/);
+        });
+
+        it("should keep a prop called __proto__ as a prop", () => {
+            const props = JSON.parse("{\"operation\":\"equal()\",\"__proto__\":{\"x\":1}}");
+
+            assert.equal(getAssertionDetail({ props: props }), "running \"equal()\" and props: {\"__proto__\":{\"x\":1}}");
+        });
+
+        it("should be empty for an error without props, or one whose props throw", () => {
+            const throwing = { get props(): any {
+                throw new Error("no");
+            } };
+
+            assert.equal(getAssertionDetail(new Error("thrown")), "");
+            assert.equal(getAssertionDetail(undefined), "");
+            assert.equal(getAssertionDetail("text"), "");
+            assert.equal(getAssertionDetail({ props: {} }), "");
+            assert.equal(getAssertionDetail(throwing), "");
+        });
+    });
+
     describe("addAssertionValues", () => {
-        it("should add the values an error has to the event, and return it", () => {
+        it("should add the values and the detail an error has to the event, and return it", () => {
             const event = { kind: "assert" };
 
             const result = addAssertionValues(event, thrownBy(() => assert.equal("a", "b")));
 
             assert.equal(result, event);
-            assert.deepEqual(event, { kind: "assert", expected: "\"b\"", actual: "\"a\"" });
+            assert.deepEqual(event, {
+                kind: "assert",
+                expected: "\"b\"",
+                actual: "\"a\"",
+                detail: "running \"equal()\" with (\"a\") and props: {\"showDiff\":true,\"$exec\":\"equalsFunc\",\"expected\":\"b\"}"
+            });
         });
 
-        it("should leave the event alone for an error without values, or no error", () => {
-            assert.deepEqual(addAssertionValues({ kind: "assert" }, thrownBy(() => assert.isTrue(false))), { kind: "assert", actual: "false" });
+        it("should add only what an error has, and leave the event alone for no error", () => {
+            const onlyActual: any = addAssertionValues({ kind: "assert" }, thrownBy(() => assert.isTrue(false)));
+            assert.equal(onlyActual.actual, "false");
+            assert.isFalse("expected" in onlyActual);
+            assert.match(onlyActual.detail, /^running "isTrue\(\)" with \(false\)/);
+
             assert.deepEqual(addAssertionValues({ kind: "assert" }, new Error("thrown")), { kind: "assert" });
             assert.deepEqual(addAssertionValues({ kind: "assert" }, undefined), { kind: "assert" });
         });

@@ -6,9 +6,9 @@
  * Licensed under the MIT license.
  */
 
-import { arrSlice, createCustomError, isArray, isError } from "@nevware21/ts-utils";
+import { arrSlice, createCustomError, isArray, isError, objDefine } from "@nevware21/ts-utils";
 import { TripwireError, TripwireErrorConstructor } from "../errors/tripwireError";
-import { _captureStackTrace, _setPropValue, cStackDetail } from "../internal/_errorSupport";
+import { _captureStackTrace, _setPropValue, cScopedMessage, cStackDetail } from "../internal/_errorSupport";
 import { UNDEF_VALUE } from "../internal/constants";
 import { IAssertionErrorOrgValues } from "./interface/IAssertionErrorOrgValues";
 
@@ -242,3 +242,11 @@ export const AssertionError = createCustomError<AssertionErrorConstructor<any>>(
         return superArgs;
     }
 );
+
+// This family's message, built inside an assertion scope, also describes its props, as in 0.1.8 (see
+// _setMessage). The mark is on the prototype, which each of the family inherits, and not enumerable: an
+// error shows, and copies, only the properties 0.1.8's did
+objDefine(AssertionError.prototype as any, cScopedMessage, {
+    v: true,
+    e: false
+});

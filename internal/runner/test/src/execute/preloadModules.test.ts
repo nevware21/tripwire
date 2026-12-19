@@ -10,8 +10,9 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { assert } from "@nevware21/tripwire";
+import { arrForEach, arrMap } from "@nevware21/ts-utils";
 import { _preloadModules } from "../../../src/execute/preloadModules";
-import { _isUserError, _userErrorHints } from "../../../src/internal/userError";
+import { _isUserError, _userErrorFiles, _userErrorHints } from "../../../src/internal/userError";
 
 /**
  * `--require` / `--file` values are loaded before any test file: as a module resolved from the working
@@ -71,5 +72,24 @@ describe("execute preload modules", () => {
         assert.equal(hints.length, 1);
         assert.includes(hints[0], "resolved as a module first, then as a path relative to");
         assert.includes(hints[0], tempDir.replace(/\\/g, "/"));
+        assert.deepEqual(_userErrorFiles(caught), [], "there is no file a change could put right");
+    });
+
+    it("names the file of a module that throws, for a watch to wait on", () => {
+        const broken = path.join(tempDir, "preload-broken.js");
+        fs.writeFileSync(broken, "throw new Error(\"broken as it loads\");\n", "utf8");
+
+        arrForEach([ "./preload-broken.js", "preload-broken.js" ], (name) => {
+            let caught: any = null;
+            try {
+                _preloadModules([name], tempDir);
+            } catch (e) {
+                caught = e;
+            }
+
+            assert.includes(caught.message, "Failed to preload '" + name + "'");
+            assert.includes(caught.message, "broken as it loads");
+            assert.includes(arrMap(_userErrorFiles(caught), (file) => fs.realpathSync(file)), fs.realpathSync(broken));
+        });
     });
 });

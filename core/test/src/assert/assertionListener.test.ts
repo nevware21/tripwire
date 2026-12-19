@@ -177,6 +177,126 @@ describe("assertion listeners", () => {
         });
     });
 
+    it("should give a listener the message every later reader of the failure gets", () => {
+        withHost(() => {
+            const read: string[] = [];
+            const removable = addAssertionListener({
+                onAssert: (ctx: ICachedValue<IAssertionContext>) => {
+                    if (ctx.v.error) {
+                        // Read while the failing assertion is still being evaluated, inside its scope
+                        read.push(ctx.v.error.message);
+                    }
+                }
+            });
+
+            let failure: any = null;
+            let inner: any = null;
+            try {
+                try {
+                    assert.equal(1, 2);
+                } catch (e) {
+                    failure = e;
+                }
+
+                expect(() => {
+                    try {
+                        assert.equal("a", "b");
+                    } catch (e) {
+                        inner = e;
+                        throw e;
+                    }
+                }).to.throw();
+            } finally {
+                removable.rm();
+            }
+
+            const first = "expected 1 to equal 2 ::: running \"equal()\" with (1) and props: {\"showDiff\":true,\"$exec\":\"equalsFunc\",\"expected\":2}";
+            const second = "expected \"a\" to equal \"b\" ::: running \"equal()\" with (\"a\") and props: {\"showDiff\":true,\"$exec\":\"equalsFunc\",\"expected\":\"b\"}";
+            assert.deepEqual(read, [ first, second ]);
+            assert.equal(failure.message, first, "read once its assertion is over");
+            assert.equal(inner.message, second, "read by the assertion that examined it");
+        });
+    });
+
+    it("should give a listener the same message from String() and toJSON(), and the failure's own wording from its stack", () => {
+        withHost(() => {
+            const seen: string[] = [];
+            const removable = addAssertionListener({
+                onAssert: (ctx: ICachedValue<IAssertionContext>) => {
+                    const error: any = ctx.v.error;
+                    if (error) {
+                        seen.push(String(error), error.toJSON().message, error.stack.split("\n")[0]);
+                    }
+                }
+            });
+
+            let inner: any = null;
+            try {
+                expect(() => {
+                    try {
+                        assert.equal("a", "b");
+                    } catch (e) {
+                        inner = e;
+                        throw e;
+                    }
+                }).to.throw();
+            } finally {
+                removable.rm();
+            }
+
+            const message = "expected \"a\" to equal \"b\" ::: running \"equal()\" with (\"a\") and props: {\"showDiff\":true,\"$exec\":\"equalsFunc\",\"expected\":\"b\"}";
+            assert.deepEqual(seen, [
+                "AssertionFailure: " + message,
+                message,
+                "AssertionFailure: expected \"a\" to equal \"b\""
+            ]);
+            assert.equal(inner.message, message, "and leaves it as it was");
+        });
+    });
+
+    it("should give an assertion a listener runs itself the same message as any other", () => {
+        withHost(() => {
+            let inListener = false;
+            let nested: any = null;
+            let readInListener = "";
+            const removable = addAssertionListener({
+                onAssert: (ctx: ICachedValue<IAssertionContext>) => {
+                    if (!inListener && ctx.v.error) {
+                        inListener = true;
+                        try {
+                            // Notifies this listener again, for each assertion it runs
+                            expect(() => {
+                                try {
+                                    assert.equal("x", "y");
+                                } catch (e) {
+                                    nested = e;
+                                    throw e;
+                                }
+                            }).to.throw();
+                            readInListener = nested.message;
+                        } finally {
+                            inListener = false;
+                        }
+                    }
+                }
+            });
+
+            try {
+                try {
+                    assert.equal(1, 2);
+                } catch (e) {
+                    // The failure the listener was notified of
+                }
+            } finally {
+                removable.rm();
+            }
+
+            const message = "expected \"x\" to equal \"y\" ::: running \"equal()\" with (\"x\") and props: {\"showDiff\":true,\"$exec\":\"equalsFunc\",\"expected\":\"y\"}";
+            assert.equal(readInListener, message, "read while a listener is notified");
+            assert.equal(nested.message, message, "read once every scope has finished");
+        });
+    });
+
     it("should let an assertion error be created while a scope context is active", () => {
         const message = useScope(createContext(5), () => {
             const error = new AssertionError("inside a scope", { actual: 5, expected: 6 });

@@ -2,7 +2,7 @@
  * @nevware21/tripwire
  * https://github.com/nevware21/tripwire
  *
- * Copyright (c) 2024 NevWare21 Solutions LLC
+ * Copyright (c) 2024-2026 NevWare21 Solutions LLC
  * Licensed under the MIT license.
  */
 
@@ -10,6 +10,7 @@ import { assert } from "../../../src/assert/assertClass";
 import { AssertionFailure } from "../../../src/assert/assertionFailure";
 import { expect } from "../../../src/assert/expect";
 import { checkError } from "../support/checkError";
+import { ownWording } from "../support/ownWording";
 
 describe("assert.throws", () => {
 
@@ -92,6 +93,70 @@ describe("assert.throws", () => {
         }, customMessage);
 
         expect(() => assert.throws(() => {}, null, null, customMessage)).toThrowError(new AssertionFailure(customMessage));
+    });
+
+    it("should fail with the message given after a message string or RegExp", () => {
+        // Regression: the string or RegExp was shown in place of the message given after it, as in 0.1.8
+        function failure(fn: () => void): string {
+            try {
+                fn();
+            } catch (e) {
+                // The error that was thrown follows the failure's own message
+                return ownWording(e.message.split("\n\nCaused by: ")[0]);
+            }
+
+            return "(passed)";
+        }
+
+        const thrower = () => {
+            throw new Error("test");
+        };
+
+        assert.equal(failure(() => assert.throws(thrower, /nomatch/, "custom message")), "custom message");
+        assert.equal(failure(() => assert.throws(thrower, "nomatch", "custom message")), "custom message");
+        assert.equal(failure(() => assert.throws(() => {}, /test/, "custom message")), "custom message");
+        assert.equal(failure(() => assert.doesNotThrow(thrower, /test/, "custom message")), "not custom message");
+        assert.equal(failure(() => expect(thrower).to.throw(/nomatch/, "custom message")), "custom message");
+
+        // The string or RegExp is still what the error's message is checked against
+        assert.equal(failure(() => assert.throws(thrower, /test/, "custom message")), "(passed)");
+        assert.equal(failure(() => assert.doesNotThrow(thrower, /nomatch/, "custom message")), "(passed)");
+
+        // After both criteria, the message comes first, unchanged
+        assert.equal(failure(() => assert.throws(thrower, TypeError, /test/, "custom message")),
+            "custom message: expected [Function:thrower] to throw an error of type TypeError() with a message matching /test/ but [Error:\"test\"] was thrown");
+    });
+
+    it("should fail when a thrown value with no message is checked for a message string", () => {
+        // Regression: checking a thrown null or undefined for a string threw a TypeError from indexOf, as in 0.1.8
+        function caught(fn: () => void): any {
+            try {
+                fn();
+            } catch (e) {
+                return e;
+            }
+
+            return null;
+        }
+
+        const throwsNull = function throwsNull() {
+            throw null;
+        };
+        const throwsUndefined = function throwsUndefined() {
+            throw undefined;
+        };
+
+        let e = caught(() => assert.throws(throwsNull, "x"));
+        assert.ok(e instanceof AssertionFailure, "fails as an assertion");
+        assert.equal(ownWording(e.message), "expected [Function:throwsNull] to throw an error with a message containing \"x\" but it was null");
+
+        e = caught(() => assert.throws(throwsUndefined, TypeError, "x"));
+        assert.ok(e instanceof AssertionFailure, "fails as an assertion");
+        assert.equal(ownWording(e.message), "expected [Function:throwsUndefined] to throw an error of type TypeError() with a message containing \"x\" but undefined was thrown");
+
+        // A message that is missing contains nothing, so it is not thrown with one containing "x"
+        assert.doesNotThrow(throwsNull, "x");
+        assert.doesNotThrow(throwsUndefined, "x");
     });
 
     it("should assert when not passed a function", () => {
