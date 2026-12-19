@@ -13,7 +13,6 @@ import * as path from "path";
 import { replaceAnsi } from "@nevware21/chromacon";
 import { assert } from "@nevware21/tripwire";
 import { _createBrowserWorkerModuleGraph } from "../../../src/execute/execute";
-import { _isUserError } from "../../../src/internal/userError";
 
 const TS_CONFIG = {
     compilerOptions: { target: "es2018", module: "commonjs", esModuleInterop: true, skipLibCheck: true, types: [] as string[], lib: [ "es2018" ] },
@@ -58,14 +57,19 @@ describe("execute module graph", function () {
         return _createBrowserWorkerModuleGraph(entries.map((name) => path.join(project, name)), project, parsed || {});
     }
 
-    function failureFor(entries: string[]): any {
-        try {
-            graphFor(entries);
-        } catch (e) {
-            return e;
-        }
+    /** The module a test file is given, as its text, with nothing said of what it requires. */
+    function moduleFor(name: string, text: string): string {
+        write(project, name, "declare const require: any;\n" + text);
 
-        return null;
+        return graphFor([ name ]).modules[id(path.join(project, name))];
+    }
+
+    /** What loading a module of its own, such as a stand-in, does. */
+    function load(source: string): any {
+        const module: any = { exports: {} };
+        new Function("module", "exports", source)(module, module.exports);
+
+        return module.exports;
     }
 
     before(() => {
@@ -241,29 +245,141 @@ describe("execute module graph", function () {
     });
 
     describe("modules a browser cannot load", () => {
-        it("rejects a node builtin as a user error naming the module that needs it", () => {
-            write(project, "test/builtin.test.ts", "import * as fs from \"node:fs\";\nexport const exists = fs.existsSync;\n");
+        it("leaves the require of one of Node's own modules as it is written", () => {
+            const guarded = moduleFor("test/builtin.test.ts", "let fs: any;\ntry {\n    fs = require(\"node:fs\");\n} catch (e) {\n}\nexport const exists = !!fs;\n");
 
-            const failure = failureFor([ "test/builtin.test.ts" ]);
-
-            assert.isTrue(_isUserError(failure));
-            assert.includes(failure.message, "Node builtin module 'node:fs' is not supported in browser/worker target (required by " + id(path.join(project, "test/builtin.test.ts")) + ")");
+            assert.includes(guarded, "require(\"node:fs\")");
         });
 
-        it("rejects a native addon as a user error", () => {
+        it("leaves the require of a module that is not there as it is written", () => {
+            assert.includes(moduleFor("test/missing.test.ts", "export const gone = () => require(\"./not-here\");\n"), "require(\"./not-here\")");
+            assert.includes(moduleFor("test/notInstalled.test.ts", "export const gone = () => require(\"not-installed\");\n"), "require(\"not-installed\")");
+        });
+
+        it("takes no notice of a require that is only in a string", () => {
+            assert.includes(moduleFor("test/text.test.ts", "export const text = \"as in require('./gone')\";\n"), "require('./gone')");
+        });
+
+        it("takes no notice of a method or another function whose name ends with require", () => {
+            const source = moduleFor("test/methods.test.ts", "declare const loader: any, $require: any;\n" +
+                "export const all = [ loader.require(\"os\"), $require(\"os\"), { ...require(\"../src/data.json\") },require(\"os\") ];\n");
+
+            assert.includes(source, "loader.require(\"os\"), $require(\"os\")", "what each is passed is its own affair");
+            assert.includes(source, "require(" + JSON.stringify(id(path.join(project, "src/data.json"))) + ")", "a spread is no method");
+            assert.isFalse(/[^.$]require\("os"\)/.test(source), "the module's own require is pointed at the module");
+        });
+
+        it("gives a native addon a module that says what it is when it is loaded", () => {
             write(project, "test/addon.node", "not really native");
-            write(project, "test/native.test.ts", "declare const require: any;\nexport const addon = require(\"./addon.node\");\n");
+            write(project, "test/native.test.ts", "declare const require: any;\nexport const addon = () => require(\"./addon.node\");\n");
 
-            const failure = failureFor([ "test/native.test.ts" ]);
+            const addon = graphFor([ "test/native.test.ts" ]).modules[id(path.join(project, "test/addon.node"))];
 
-            assert.isTrue(_isUserError(failure));
-            assert.includes(failure.message, "Native module is not supported in browser/worker target: " + id(path.join(project, "test/addon.node")));
+            assert.throws(() => load(addon), "A native module (addon.node) cannot be loaded in a browser or a worker: run what needs it with --target node");
+        });
+    });
+
+    describe("what a package gives a browser", () => {
+        const VALUE = "exports.value = require(\"dep\");\n";
+
+        // The module a test file's require("<spec>") is given, by its path in node_modules
+        function given(spec: string): string {
+            write(project, "test/given.test.ts", "declare const require: any;\nexport const value = require(\"" + spec + "\");\n");
+
+            const graph = graphFor([ "test/given.test.ts" ]);
+            const required = /value = require\("([^"]+)"\)/.exec(graph.modules[id(path.join(project, "test/given.test.ts"))])[1];
+            const modules = id(path.join(project, "node_modules")) + "/";
+
+            return required.indexOf(modules) === 0 ? required.substring(modules.length) : required;
+        }
+
+        function writePackage(name: string, json: any, files: { [name: string]: string }): void {
+            write(project, "node_modules/" + name + "/package.json", JSON.stringify({ name: name, version: "1.0.0", ...json }));
+            Object.keys(files).forEach((file) => write(project, "node_modules/" + name + "/" + file, files[file]));
+        }
+
+        it("the file its browser field names", () => {
+            writePackage("main-field", { main: "node.js", browser: "browser.js" }, { "node.js": "", "browser.js": "" });
+            writePackage("bare-field", { main: "lib/node", browser: "lib/browser" }, { "lib/node.js": "", "lib/browser.js": "" });
+
+            assert.equal(given("main-field"), "main-field/browser.js");
+            assert.equal(given("main-field/node.js"), "main-field/node.js", "the field is of the package's main file alone");
+            assert.equal(given("bare-field"), "bare-field/lib/browser.js");
         });
 
-        it("passes on the error for an import that cannot be found", () => {
-            write(project, "test/missing.test.ts", "declare const require: any;\nexport const gone = require(\"./not-here\");\n");
+        it("the file its browser map has in place of another, or nothing", () => {
+            writePackage("map-field", { main: "index.js", browser: { "./index.js": "./web.js", "./lib/native.js": false, fs: false } }, {
+                "index.js": "",
+                "web.js": "exports.fs = require(\"fs\");\n",
+                "lib/native.js": ""
+            });
 
-            assert.includes(failureFor([ "test/missing.test.ts" ]).message, "Cannot find module './not-here'");
+            assert.equal(given("map-field"), "map-field/web.js");
+            assert.equal(given("map-field/lib/native"), "/__tripwire__/browser/empty.js");
+
+            const graph = graphFor([ "test/given.test.ts" ]);
+            assert.isUndefined(graph.modules[id(path.join(project, "node_modules/map-field/lib/native.js"))]);
+            assert.deepEqual(load(graph.modules["/__tripwire__/browser/empty.js"]), {});
+        });
+
+        it("what its browser map has in place of a module it requires", () => {
+            writePackage("maps-fs", { main: "index.js", browser: { fs: false, dep: "./own-dep.js", other: "main-field" } }, {
+                "index.js": VALUE + "exports.fs = require(\"fs\");\nexports.other = require(\"other\");\n",
+                "own-dep.js": ""
+            });
+            writePackage("main-field", { main: "node.js", browser: "browser.js" }, { "node.js": "", "browser.js": "" });
+            given("maps-fs");
+
+            const source = graphFor([ "test/given.test.ts" ]).modules[id(path.join(project, "node_modules/maps-fs/index.js"))];
+            assert.includes(source, "exports.value = require(\"" + id(path.join(project, "node_modules/maps-fs/own-dep.js")) + "\")");
+            assert.includes(source, "exports.fs = require(\"/__tripwire__/browser/empty.js\")");
+            assert.includes(source, "exports.other = require(\"" + id(path.join(project, "node_modules/main-field")));
+        });
+
+        it("the browser condition of its exports, where there is one", () => {
+            writePackage("conditions", {
+                exports: {
+                    ".": { node: "./node.js", browser: { require: "./web.cjs", default: "./web.mjs" }, default: "./node.js" },
+                    "./part": { browser: [ "./part-web.js" ], default: "./part.js" },
+                    "./deep/*": { browser: "./web/*.js", default: "./lib/*.js" },
+                    "./plain": "./plain.js"
+                }
+            }, { "node.js": "", "web.cjs": "", "web.mjs": "export default 1;\n", "part.js": "", "part-web.js": "", "web/a.js": "", "lib/a.js": "", "plain.js": "" });
+
+            assert.equal(given("conditions"), "conditions/web.cjs");
+            assert.equal(given("conditions/part"), "conditions/part-web.js");
+            assert.equal(given("conditions/deep/a"), "conditions/web/a.js");
+            assert.equal(given("conditions/plain"), "conditions/plain.js");
+        });
+
+        it("a script rather than an ES module: its CDN build, or else the file Node loads", () => {
+            const files = { "node.js": "", "web.js": "import \"./other.js\";\nexport { a } from \"./a.js\";\n", "cdn.js": "" };
+            writePackage("cdn-build", { main: "node.js", browser: "web.js", jsdelivr: "cdn.js" }, files);
+            writePackage("unpkg-build", { main: "node.js", browser: "web.js", unpkg: "./cdn.js" }, files);
+            writePackage("only-modules", { main: "node.js", browser: "web.js" }, files);
+            writePackage("mapped-module", { main: "node.js", browser: { "./node.js": "./web.js" } }, files);
+
+            assert.equal(given("cdn-build"), "cdn-build/cdn.js");
+            assert.equal(given("unpkg-build"), "unpkg-build/cdn.js");
+            assert.equal(given("only-modules"), "only-modules/node.js");
+            assert.equal(given("mapped-module"), "mapped-module/node.js");
+        });
+
+        it("a package that stands in for one of Node's own modules", () => {
+            writePackage("events", { main: "events.js" }, { "events.js": "" });
+
+            assert.equal(given("events"), "events/events.js");
+            assert.equal(given("node:events"), "events/events.js");
+        });
+
+        it("the file Node loads when the package says nothing of a browser, or what it says cannot be read", () => {
+            writePackage("nothing-said", { main: "node.js" }, { "node.js": "" });
+            writePackage("gone", { main: "node.js", browser: "not-there.js" }, { "node.js": "" });
+            writePackage("no-browser", { exports: { ".": { require: "./node.js" } } }, { "node.js": "" });
+
+            assert.equal(given("nothing-said"), "nothing-said/node.js");
+            assert.equal(given("gone"), "gone/node.js");
+            assert.equal(given("no-browser"), "no-browser/node.js");
         });
     });
 });

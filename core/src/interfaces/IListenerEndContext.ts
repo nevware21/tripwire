@@ -7,6 +7,7 @@
  */
 
 import { IHookFailure } from "./runner/IHookFailure";
+import { IUncaughtError } from "./runner/IUncaughtError";
 
 /**
  * Context provided when any event ends
@@ -79,4 +80,11 @@ export interface IListenerEndContext {
      * @since 0.2.0
      */
     hookFailures?: IHookFailure[];
+
+    /**
+     * Every error that nothing caught while no test or hook was running to fail with it (Run events only),
+     * omitted when there was none.
+     * @since 0.2.0
+     */
+    uncaughtErrors?: IUncaughtError[];
 }

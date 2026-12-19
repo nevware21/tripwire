@@ -24,10 +24,14 @@ import { hashSelectionValue } from "../../../src/ux/browser/ui/urlState";
  *
  * How it gets a page: the CLI itself is spawned in `--browser-launch manual` mode against the
  * tiny project in test/fixtures/interactive (9 passing tests, exactly 1 failing, nested
- * describes), the "Runner URL" it prints is driven with puppeteer, and the very last test clicks
- * "Finish & Stop Server" and checks the CLI exits with the failing run's exit code. Both targets
- * are exercised: the browser page first, then the worker page reached through the Target picker,
+ * describes), the "Runner URL" it prints is driven with puppeteer, and a test clicks "Finish &
+ * Stop Server" and checks the CLI exits with the failing run's exit code. Both targets are
+ * exercised: the browser page first, then the worker page reached through the Target picker,
  * since nearly all of the UI is shared between them.
+ *
+ * The Stop steps come last, with a CLI of their own on test/fixtures/interactive-stop: its first
+ * test runs until a step releases it, so Stop is chosen while a test is running. Those pages are
+ * opened with `?hold=1`, so the run Stop ends is the one the step started.
  *
  * Puppeteer is an optional peer dependency and Chrome may not be installed: when either is
  * missing the whole suite skips (via `this.skip()` in `before`) rather than failing.
@@ -84,6 +88,7 @@ const _runnerRoot = path.resolve(__dirname, "..", "..", "..");
 const _repoRoot = path.resolve(_runnerRoot, "..", "..");
 const _cliPath = path.join(_repoRoot, "core", "bin", "tripwire.js");
 const _fixtureDir = path.join(_runnerRoot, "test", "fixtures", "interactive");
+const _stopFixtureDir = path.join(_runnerRoot, "test", "fixtures", "interactive-stop");
 
 // ---------------------------------------------------------------------------------------------
 // Shared session state -- one CLI process and one browser for the whole describe.
@@ -132,6 +137,13 @@ const AGAIN = ". Run again, or choose Finish & Stop Server from the More actions
 // The fixture's run: one test fails, as it is written to
 const FIXTURE_TOTALS = "9 passed, 1 failed";
 
+// What the status line says while a page opened with ?hold=1 waits for Run
+const HELD_STATUS = "Ready. Choose Run to start the tests.";
+
+// The Stop fixture's run when Stop is chosen during its first test: that test still finishes, and the
+// two after it never start
+const STOPPED_TOTALS = "1 passed, 2 skipped";
+
 // The page the steps are on: the browser target's, then the worker target's from the step that
 // switches to it -- where a failed step is recovered to (see _recoverPage)
 let _scenarioPath = "/__tripwire__/browser";
@@ -171,7 +183,7 @@ function _resetUiSettings(): Promise<void> {
 
 /**
  * The page as the scenario starts it: the target the steps are on, wide, light, no Appearance
- * choices, and a completed run.
+ * choices, and a completed run -- or, for a page opened with ?hold=1, one waiting for Run.
  */
 async function _recoverPage(): Promise<void> {
     await _resetUiSettings();
@@ -182,7 +194,11 @@ async function _recoverPage(): Promise<void> {
     // step after it
     await _page.goto(new URL(_scenarioPath, _runnerUrl).href, { waitUntil: "load" });
 
-    await _waitForRunComplete();
+    if (_scenarioPath.indexOf("hold=1") !== -1) {
+        await _waitForHeld();
+    } else {
+        await _waitForRunComplete();
+    }
 }
 
 /**
@@ -300,6 +316,47 @@ async function _waitForRunComplete(): Promise<void> {
         const text = (status && status.textContent) || "";
         return text.indexOf("Run complete") === 0 && !!run && !run.disabled && run.textContent === "Run Again";
     }, "the run to complete");
+}
+
+/** Waits until a page opened with ?hold=1 has loaded its tests and is waiting for Run. */
+async function _waitForHeld(): Promise<void> {
+    await _waitFor((held: string) => {
+        const status = document.getElementById("status");
+        return ((status && status.textContent) || "") === held;
+    }, "the page to hold its first run", HELD_STATUS);
+}
+
+/**
+ * The realm the Stop fixture's first test is waiting in -- the test frame, or the worker running the
+ * tests -- or null when no test of it has started.
+ */
+async function _findWaitingRealm(target: "browser" | "worker"): Promise<any> {
+    const realms: any[] = target === "worker"
+        ? _page.workers()
+        : _page.frames().filter((frame: any) => frame.url().indexOf("/__tripwire__/test-frame") !== -1);
+    for (let lp = 0; lp < realms.length; lp++) {
+        // A worker ended while this asks is not the one
+        const waiting = await realms[lp].evaluate(() => !!(self as any).__tripwireWaiting).catch(() => false);
+        if (waiting) {
+            return realms[lp];
+        }
+    }
+
+    return null;
+}
+
+/** Waits for the Stop fixture's first test to start, and gives the realm it is waiting in. */
+async function _waitForWaitingRealm(target: "browser" | "worker"): Promise<any> {
+    for (let lp = 0; lp < WAIT_MS / 50; lp++) {
+        const realm = await _findWaitingRealm(target);
+        if (realm) {
+            return realm;
+        }
+
+        await new Promise<void>((resolve) => setTimeout(resolve, 50));
+    }
+
+    throw new Error("Timed out waiting for the Stop fixture's first test to start (status: \"" + await _statusText().catch(() => "(unavailable)") + "\")");
 }
 
 /** Clicks Run (or Run Again) and waits for that run to finish. */
@@ -1342,6 +1399,52 @@ function _sharedScenarios(target: "browser" | "worker") {
     });
 }
 
+/**
+ * The Stop steps for one target, on the Stop fixture's CLI: the page holds its first run until Run is
+ * chosen, and Stop chosen while a test runs lets that test finish and skips the tests yet to start.
+ */
+function _stopScenario(target: "browser" | "worker") {
+    const heldPath = "/__tripwire__/" + target + "?hold=1";
+
+    step("should hold the " + target + " page's first run, when opened with ?hold=1, until Run is chosen", async () => {
+        _scenarioPath = heldPath;
+        await _page.goto(new URL(heldPath, _runnerUrl).href, { waitUntil: "load" });
+        await _waitForHeld();
+
+        assert.equal(await _text("#runBtn"), "Run");
+        assert.isFalse(await _isDisabled("#runBtn"), "Run is there to choose");
+        assert.equal(await _attr("#finishBtn", "aria-disabled"), "true", "there is no result to send");
+        assert.equal((await _readResults()).length, 0, "no test has a result");
+        assert.isNull(await _findWaitingRealm(target), "no test has started");
+    });
+
+    step("should let the running " + target + " test finish on Stop, and skip the tests yet to start", async () => {
+        await _page.click("#runBtn");
+        const realm = await _waitForWaitingRealm(target);
+        assert.equal(await _text("#runBtn"), "Stop", "Run became Stop");
+
+        await _page.click("#runBtn");
+        assert.equal(await _statusText(), "Stopping run...");
+
+        await realm.evaluate(() => {
+            (self as any).__tripwireRelease = true;
+        });
+        await _waitFor(() => {
+            const status = document.getElementById("status");
+            return ((status && status.textContent) || "").indexOf("Run stopped") === 0;
+        }, "the run to stop");
+
+        assert.equal(await _statusText(), "Run stopped: " + STOPPED_TOTALS + AGAIN);
+        assert.equal(await _text("#runBtn"), "Run Again");
+        assert.equal(await _attr("#finishBtn", "aria-disabled"), "false", "the stopped run is a result to send");
+        assert.deepEqual((await _readResults()).map((row) => row.title + ": " + row.status), [
+            "Stop > waits to be released: passed",
+            "Stop > runs after the release: skipped",
+            "Stop > runs last: skipped"
+        ]);
+    });
+}
+
 // ---------------------------------------------------------------------------------------------
 // Session setup/teardown
 // ---------------------------------------------------------------------------------------------
@@ -1369,11 +1472,13 @@ async function _loadPuppeteer(): Promise<any> {
 }
 
 /**
- * Spawns `tripwire --target browser --browser-launch manual` against the fixture and resolves
+ * Spawns `tripwire --target browser --browser-launch manual` against a fixture and resolves
  * with the "Runner URL" it prints. Rejects if the process exits (or goes quiet) first.
  */
-function _spawnCli(): Promise<string> {
+function _spawnCli(fixtureDir: string): Promise<string> {
     _homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "tripwire-e2e-home-"));
+    _childStdout = "";
+    _childStderr = "";
 
     return new Promise<string>((resolve, reject) => {
         const child = spawn(process.execPath, [
@@ -1384,7 +1489,7 @@ function _spawnCli(): Promise<string> {
             "-p", "./tsconfig.json",
             "./specs/**/*.spec.ts"
         ], {
-            cwd: _fixtureDir,
+            cwd: fixtureDir,
             env: Object.assign({}, process.env, { HOME: _homeDir, USERPROFILE: _homeDir }),
             stdio: [ "ignore", "pipe", "pipe" ],
             windowsHide: true
@@ -1477,6 +1582,11 @@ async function _teardown(): Promise<void> {
         _browser = null;
     }
 
+    await _endCli();
+}
+
+/** Ends the CLI the steps are using, should it still be running, and removes its home folder. */
+async function _endCli(): Promise<void> {
     if (_child && _child.exitCode === null && !_child.killed) {
         _child.kill();
     }
@@ -1490,6 +1600,7 @@ async function _teardown(): Promise<void> {
     }
 
     _child = null;
+    _childExit = null;
 
     if (_homeDir) {
         fs.rmSync(_homeDir, { recursive: true, force: true });
@@ -1519,7 +1630,7 @@ describe("interactive runner page (puppeteer)", function() {
 
         let warmed: Promise<void> | null = null;
         try {
-            _runnerUrl = await _spawnCli();
+            _runnerUrl = await _spawnCli(_fixtureDir);
             // The fixture's Appearance choices are kept between runs: start from none
             await _resetUiSettings();
             warmed = _prefetch(_runnerUrl);
@@ -1683,5 +1794,19 @@ describe("interactive runner page (puppeteer)", function() {
             assert.isTrue(stdout.indexOf("Run summary: total=" + FIXTURE_TESTS.length + " passed=" + PASSING_COUNT + " failed=1 skipped=0 pending=0") !== -1,
                 "the CLI reported the fixture's run summary:\n" + _tail(_childStdout, 20));
         });
+    });
+
+    describe("stop", () => {
+        before(async function(this: ITestContext) {
+            this.timeout(STEP_TIMEOUT_MS);
+
+            // Finish ended the first CLI. The Stop steps get one of their own, on the fixture whose first
+            // test runs until a step releases it
+            await _endCli();
+            _runnerUrl = await _spawnCli(_stopFixtureDir);
+        });
+
+        _stopScenario("browser");
+        _stopScenario("worker");
     });
 });

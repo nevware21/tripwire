@@ -12,11 +12,11 @@ import * as path from "path";
 import { createRequire } from "module";
 import { assert } from "@nevware21/tripwire";
 import {
-    compileTypeScript, getCompileCacheStatus, getProjectFileNames, invalidateTypeScriptProgramCache, loadTypescript,
+    compileTypeScript, getCompileCacheStatus, getCompiledFile, getProjectFileNames, invalidateTypeScriptProgramCache, loadTypescript,
     registerTypeScriptHook, setGraphTypeCheck, transpileTypeScriptSource, transpileTypeScriptSourceWithMap
 } from "../../../src/compile/tsCompile";
 import { getCompileProvider } from "../../../src/compile/provider";
-import { _isUserError } from "../../../src/internal/userError";
+import { _isUserError, _userErrorHints } from "../../../src/internal/userError";
 
 const _require = createRequire(__filename);
 const _PROJECT_PREFIX = path.join(os.tmpdir(), "tripwire-tsproject-");
@@ -93,6 +93,42 @@ describe("tsCompile projects", function () {
         return dir;
     }
 
+    const extensions: any = (_require as any).extensions;
+
+    // Installs the hook for one session, then restores the hook the runner itself loads .ts files
+    // with. Re-assigning the earlier hook is also how nyc's require wrapper expects to be unwound.
+    function session<T>(register: () => void, fn?: () => T): T {
+        const savedTs = extensions[".ts"];
+        const savedTsx = extensions[".tsx"];
+
+        try {
+            register();
+
+            return fn ? fn() : undefined;
+        } finally {
+            extensions[".ts"] = savedTs;
+            if (savedTsx === undefined) {
+                delete extensions[".tsx"];
+            } else {
+                extensions[".tsx"] = savedTsx;
+            }
+
+            Object.keys(_require.cache).forEach((key) => {
+                if (key.indexOf(_PROJECT_PREFIX) === 0) {
+                    delete _require.cache[key];
+                }
+            });
+        }
+    }
+
+    function hookSession<T>(dir: string, fn: () => T, checkDiagnostics?: boolean, overrides?: any, options?: any, projectPath?: string): T {
+        return session(() => registerTypeScriptHook(projectPath || "tsconfig.json", dir, checkDiagnostics, overrides, options), fn);
+    }
+
+    function load(dir: string, name: string): any {
+        return _require(path.join(dir, name));
+    }
+
     afterEach(() => {
         setGraphTypeCheck(false);
         invalidateTypeScriptProgramCache();
@@ -108,6 +144,28 @@ describe("tsCompile projects", function () {
 
             assert.isFunction(ts.transpileModule);
             assert.isString(ts.version);
+        });
+
+        it("refuses a TypeScript with no JavaScript API, naming the version to install", () => {
+            // TypeScript 7's `typescript` export: its version, and no compiler to call
+            const dir = makeProject({
+                "node_modules/typescript/package.json": JSON.stringify({ name: "typescript", version: "7.0.2", main: "./lib/version.cjs" }),
+                "node_modules/typescript/lib/version.cjs": "module.exports = { version: \"7.0.2\", versionMajorMinor: \"7.0\" };\n"
+            });
+
+            let caught: any;
+            try {
+                loadTypescript(dir);
+            } catch (e) {
+                caught = e;
+            }
+
+            assert.isTrue(_isUserError(caught), "a user error, not an unexpected tripwire failure");
+            assert.includes(caught.message, "The 'typescript' 7.0.2 found from '" + dir + "' has no JavaScript API to compile test files with");
+            // The command alone on its line, so the line pastes into any shell; TypeScript 5 on the next
+            const hints = _userErrorHints(caught);
+            assert.equal(hints[0], "npm install --save-dev typescript@6");
+            assert.includes(hints[1], "npm install --save-dev typescript@5");
         });
     });
 
@@ -243,7 +301,7 @@ describe("tsCompile projects", function () {
             assert.includes(inlineMap(output).sourcesContent[0], "Color.Red");
         });
 
-        it("keeps a program of its own, apart from the one emitting without maps", () => {
+        it("keeps what it emits apart from what is emitted without maps", () => {
             const dir = makeProject({ "enums.ts": ENUMS, "main.ts": MAIN });
             const file = path.join(dir, "main.ts");
 
@@ -259,6 +317,133 @@ describe("tsCompile projects", function () {
 
             assert.includes(output, "require(\"./enums\")");
             assert.includes(inlineMap(output).sourcesContent[0], "Color.Red");
+        });
+    });
+
+    describe("compiler options", () => {
+        const ARROW = "export const twice = (x: number) => x ** 2;\n";
+        const asCompiled = (text: string) => text.split("\n").filter((line) => /^(?:var|const) twice =/.test(line)).join("");
+
+        // What the browser and worker targets are given for a file, and what the node target's hook makes of it
+        function compiled(dir: string, overrides?: any, projectPath?: string): string {
+            const text = transpileTypeScriptSource(path.join(dir, "arrow.ts"), fs.readFileSync(path.join(dir, "arrow.ts"), "utf8"), dir, projectPath, overrides);
+
+            hookSession(dir, () => {
+                load(dir, "arrow.ts");
+                assert.equal(getCompiledFile(path.join(dir, "arrow.ts")).text.split("//# sourceMappingURL")[0].trim(), text.trim(), "each target is given the same code");
+            }, false, overrides, undefined, projectPath);
+
+            return asCompiled(text);
+        }
+
+        it("has the project's own target, and ES2018 when it names none", () => {
+            const withTarget = (target?: string) => makeProject({ "arrow.ts": ARROW }, { compilerOptions: { target: target, module: "commonjs", types: [] as string[] } });
+
+            assert.equal(compiled(withTarget("es5")), "var twice = function (x) { return Math.pow(x, 2); };");
+            assert.equal(compiled(withTarget("es2015")), "const twice = (x) => Math.pow(x, 2);");
+            assert.equal(compiled(withTarget("esnext")), "const twice = (x) => x ** 2;");
+            assert.equal(compiled(withTarget()), "const twice = (x) => x ** 2;");
+            assert.equal(compiled(makeProject({ "arrow.ts": ARROW }, null), undefined, "missing.json"), "const twice = (x) => x ** 2;");
+        });
+
+        it("has the config file's options over the project's, by the names a tsconfig uses or the API's numbers", () => {
+            const dir = makeProject({ "arrow.ts": ARROW });
+
+            assert.equal(compiled(dir, { target: "ES5" }), "var twice = function (x) { return Math.pow(x, 2); };");
+            assert.equal(compiled(dir, { target: 2 }), "const twice = (x) => Math.pow(x, 2);");
+            assert.equal(compiled(dir, { target: undefined }), "const twice = (x) => x ** 2;");
+            assert.equal(compiled(dir, { module: "esnext", target: "es5" }), "var twice = function (x) { return Math.pow(x, 2); };", "every target takes CommonJS modules");
+        });
+
+        it("refuses an option TypeScript does not know the value of, naming the config file's object", () => {
+            const dir = makeProject({ "arrow.ts": ARROW });
+
+            const failure = _caught(() => transpileTypeScriptSource(path.join(dir, "arrow.ts"), ARROW, dir, undefined, { target: "ES1" }));
+
+            assert.isTrue(_isUserError(failure));
+            assert.includes(failure.message, "The 'tsconfig' object in the tripwire config file has compiler options TypeScript ");
+            assert.includes(failure.message, "'--target'");
+            assert.includes(_userErrorHints(failure)[0], "{ \"target\": \"ES2022\" }");
+        });
+
+        it("has nothing of where the project's build writes its output, so that a map's paths are from the file", () => {
+            const dir = makeProject({ "src/main.ts": "export const main = 1;\n", "src/deep/other.ts": "export const other = 1;\n" }, {
+                compilerOptions: {
+                    target: "es2018", module: "commonjs", types: [], outDir: "out", rootDir: "src", declaration: true, declarationDir: "types",
+                    composite: true, sourceRoot: "/elsewhere", mapRoot: "/maps", sourceMap: true
+                },
+                include: [ "src" ]
+            });
+            const file = path.join(dir, "src", "deep", "other.ts");
+
+            const map = JSON.parse(Buffer.from(transpileTypeScriptSourceWithMap(file, "", dir).split("base64,")[1].trim(), "base64").toString("utf8"));
+            assert.deepEqual(map.sources, [ "other.ts" ]);
+            assert.equal(map.sourceRoot, "");
+
+            hookSession(dir, () => assert.equal(load(dir, "src/deep/other.ts").other, 1));
+            assert.isFalse(fs.existsSync(path.join(dir, "out")));
+            assert.isFalse(fs.existsSync(path.join(dir, "types")));
+        });
+
+        it("compiles a project that has JavaScript files of its own", () => {
+            const dir = makeProject({ "enums.ts": ENUMS, "main.ts": MAIN, "plain.js": "module.exports = 1;\n" }, { compilerOptions: Object.assign({ allowJs: true }, TS_CONFIG.compilerOptions) });
+
+            setGraphTypeCheck(true);
+            assert.includes(transpileTypeScriptSource(path.join(dir, "main.ts"), "", dir), "1 /* Color.Red */");
+            hookSession(dir, () => assert.equal(load(dir, "main.ts").red, 1), true);
+        });
+
+        it("type-checks a project whose modules are not CommonJS, with the module options it has", () => {
+            const entry = "import { Color } from \"./enums\";\nimport type { IShape } from \"./shape\";\nexport const shape: IShape = { color: Color.Red };\n";
+            const files = { "enums.ts": "export enum Color {\n    Red = 1\n}\n", "shape.ts": "export interface IShape {\n    color: number;\n}\n", "main.ts": entry };
+            const bundled = { module: "esnext", moduleResolution: "bundler" };
+
+            [
+                { module: "nodenext", moduleResolution: "nodenext" },
+                { module: "node16", moduleResolution: "node16" },
+                bundled,
+                Object.assign({ isolatedModules: true, verbatimModuleSyntax: true, allowImportingTsExtensions: true, noEmit: true }, bundled)
+            ].forEach((options) => {
+                const dir = makeProject(files, { compilerOptions: Object.assign({ target: "ES2020", strict: true, types: [] }, options) });
+                const named = JSON.stringify(options);
+
+                setGraphTypeCheck(true);
+                assert.includes(transpileTypeScriptSource(path.join(dir, "main.ts"), "", dir), "require(\"./enums\")", named);
+                hookSession(dir, () => assert.equal(load(dir, "main.ts").shape.color, 1, named), true);
+                hookSession(dir, () => assert.equal(load(dir, "main.ts").shape.color, 1, named), true, undefined, { incremental: true, emitCache: false });
+
+                fs.writeFileSync(path.join(dir, "main.ts"), entry + TYPE_ERROR, "utf8");
+                assert.includes(_caught(() => hookSession(dir, () => null, true)).message, "TypeScript compile failed with 1 error(s)", named);
+            });
+        });
+
+        it("does not check the declarations of what is installed, unless the project says to", () => {
+            const files = {
+                "main.ts": "/// <reference types=\"broken\" />\nexport const main = 1;\n",
+                "node_modules/@types/broken/index.d.ts": "interface IBroken extends INotThere {\n}\n"
+            };
+
+            setGraphTypeCheck(true);
+            const skipping = makeProject(files);
+            assert.includes(transpileTypeScriptSource(path.join(skipping, "main.ts"), "", skipping), "exports.main = 1");
+            hookSession(skipping, () => assert.equal(load(skipping, "main.ts").main, 1), true);
+
+            const checking = makeProject(files, { compilerOptions: Object.assign({ skipLibCheck: false }, TS_CONFIG.compilerOptions) });
+            assert.includes(_caught(() => transpileTypeScriptSource(path.join(checking, "main.ts"), "", checking)).message, "INotThere");
+            assert.includes(_caught(() => hookSession(checking, () => null, true)).message, "INotThere");
+        });
+    });
+
+    describe("getCompiledFile", () => {
+        it("gives what the hook compiled a file to, with its map, and null for any other", () => {
+            const dir = makeProject({ "enums.ts": ENUMS, "main.ts": MAIN });
+            const file = path.join(dir, "main.ts");
+
+            hookSession(dir, () => load(dir, "main.ts"));
+
+            assert.includes(getCompiledFile(file).text, "sourceMappingURL=data:application/json;base64,");
+            assert.isNull(getCompiledFile(path.join(dir, "enums.ts")), "never loaded: its enum was inlined");
+            assert.isNull(getCompiledFile(path.join(dir, "missing.ts")));
         });
     });
 
@@ -316,42 +501,6 @@ describe("tsCompile projects", function () {
     });
 
     describe("registerTypeScriptHook", () => {
-        const extensions: any = (_require as any).extensions;
-
-        // Installs the hook for one session, then restores the hook the runner itself loads .ts files
-        // with. Re-assigning the earlier hook is also how nyc's require wrapper expects to be unwound.
-        function session<T>(register: () => void, fn?: () => T): T {
-            const savedTs = extensions[".ts"];
-            const savedTsx = extensions[".tsx"];
-
-            try {
-                register();
-
-                return fn ? fn() : undefined;
-            } finally {
-                extensions[".ts"] = savedTs;
-                if (savedTsx === undefined) {
-                    delete extensions[".tsx"];
-                } else {
-                    extensions[".tsx"] = savedTsx;
-                }
-
-                Object.keys(_require.cache).forEach((key) => {
-                    if (key.indexOf(_PROJECT_PREFIX) === 0) {
-                        delete _require.cache[key];
-                    }
-                });
-            }
-        }
-
-        function hookSession<T>(dir: string, fn: () => T, checkDiagnostics?: boolean, overrides?: any, options?: any, projectPath?: string): T {
-            return session(() => registerTypeScriptHook(projectPath || "tsconfig.json", dir, checkDiagnostics, overrides, options), fn);
-        }
-
-        function load(dir: string, name: string): any {
-            return _require(path.join(dir, name));
-        }
-
         it("compiles required .ts and .tsx files through the project's program", () => {
             const dir = makeProject({ "enums.ts": ENUMS, "main.ts": MAIN, "view.tsx": "export const kind: string = \"tsx\";\n" });
 
@@ -399,6 +548,21 @@ describe("tsCompile projects", function () {
 
             hookSession(dir, () => assert.equal(load(dir, "main.ts").red, 1), true, undefined, scoped);
             assert.isNotNull(_caught(() => hookSession(dir, () => null, true)), "the whole project still fails");
+        });
+
+        it("reuses each run scope's own compile when runs alternate between them", () => {
+            // One manifest shared by both was replaced by each in turn, so every run was "rebuilt"
+            const dir = makeProject({ "enums.ts": ENUMS, "main.ts": MAIN, "other.ts": "export const other: number = 2;\n" });
+            const mainScope = { typeCheckScope: "run", scopeFiles: [ path.join(dir, "main.ts") ] };
+            const otherScope = { typeCheckScope: "run", scopeFiles: [ path.join(dir, "other.ts") ] };
+
+            hookSession(dir, () => load(dir, "main.ts"), true, undefined, mainScope);
+            hookSession(dir, () => load(dir, "other.ts"), true, undefined, otherScope);
+
+            hookSession(dir, () => assert.equal(load(dir, "main.ts").red, 1), true, undefined, mainScope);
+            assert.deepEqual(getCompileCacheStatus(), { state: "reused", checkSkipped: true, reason: "" }, "the first scope again");
+            hookSession(dir, () => assert.equal(load(dir, "other.ts").other, 2), true, undefined, otherScope);
+            assert.deepEqual(getCompileCacheStatus(), { state: "reused", checkSkipped: true, reason: "" }, "and the second");
         });
 
         it("skips the type-check when the cached compile was already checked", () => {
@@ -477,13 +641,23 @@ describe("tsCompile projects", function () {
             assert.equal(getCompileCacheStatus().state, "reused", "the added file was recorded with the program");
         });
 
-        it("transpiles a file on its own when the program will not emit it", () => {
+        it("compiles a file with a type error in it, whatever the project has noEmitOnError set to", () => {
             const dir = makeProject({
                 "enums.ts": ENUMS,
-                "loose.ts": "const count: number = \"text\";\nexport const value = count;\n"
+                "loose.ts": "import { Color } from \"./enums\";\nconst count: number = \"text\";\nexport const value = count + Color.Red;\n"
             }, _configWith({ compilerOptions: { ...TS_CONFIG.compilerOptions, noEmitOnError: true } }));
 
-            hookSession(dir, () => assert.equal(load(dir, "loose.ts").value, "text"));
+            hookSession(dir, () => {
+                assert.equal(load(dir, "loose.ts").value, "text1");
+                assert.isUndefined(_require.cache[path.join(dir, "enums.ts")], "the const enum was inlined, so the program emitted it");
+            });
+        });
+
+        it("transpiles a file on its own when the program has no .js for it", () => {
+            // "preserve" has the program emit a .jsx file
+            const dir = makeProject({ "view.tsx": "export const view: number = 4;\n" }, _configWith({ compilerOptions: { ...TS_CONFIG.compilerOptions, jsx: "preserve" } }));
+
+            hookSession(dir, () => assert.equal(load(dir, "view.tsx").view, 4));
         });
 
         it("compiles with its default options when the project file is missing or broken", () => {

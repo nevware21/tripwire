@@ -211,7 +211,7 @@ describe("client worker runner", function () {
     it("posts the error when the run cannot start", async () => {
         await post({ payload: payload({ tripwireModuleId: "/not-defined" }), autoFinish: true });
 
-        assert.includes(messages[messages.length - 1].error, "Module not found in registry: /not-defined");
+        assert.includes(messages[messages.length - 1].error, "Cannot find module '/not-defined'");
     });
 
     it("posts the module scripts that failed to load", async () => {
@@ -235,7 +235,7 @@ describe("client worker runner", function () {
             await post({ kind: "discover", payload: payload({ entryIds: [ "/not-defined" ] }) });
 
             const discovery = ofKind("discovery")[0];
-            assert.includes(discovery.error, "Module not found in registry: /not-defined");
+            assert.includes(discovery.error, "Cannot find module '/not-defined'");
             assert.isObject(discovery.discovery);
         });
     });

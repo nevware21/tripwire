@@ -42,6 +42,8 @@ interface IFakeBrowser {
     visited: string[];
     closed: number;
     newPages: number;
+    emitPage(event: string): void;
+    on(event: string, listener: () => void): void;
     pages(): Promise<any[]>;
     newPage(): Promise<any>;
     close(): Promise<void>;
@@ -51,12 +53,19 @@ interface IFakeBrowser {
  * A stand-in for a puppeteer browser. Its page sends the given console messages and then, like the
  * runner page would, reports `result` to the server it was pointed at.
  */
-function fakeBrowser(options: { result?: any, gotoError?: Error, hasPage?: boolean, closeError?: Error, messages?: any[], loadedAfterMs?: number }): IFakeBrowser {
+function fakeBrowser(options: { result?: any, gotoError?: Error, hasPage?: boolean, closeError?: Error, messages?: any[], loadedAfterMs?: number, neverReports?: boolean }): IFakeBrowser {
     const listeners: Array<(msg: any) => void> = [];
+    const others: { [event: string]: Array<() => void> } = {};
+    let closedEarly = "";
     const page = {
         on: (event: string, listener: (msg: any) => void) => {
             if (event === "console") {
                 listeners.push(listener);
+            } else {
+                (others[event] = others[event] || []).push(listener as any);
+                if (closedEarly === event) {
+                    (listener as any)();
+                }
             }
         },
         goto: async (url: string) => {
@@ -64,6 +73,10 @@ function fakeBrowser(options: { result?: any, gotoError?: Error, hasPage?: boole
             (options.messages || []).forEach((msg) => listeners.forEach((listener) => listener(msg)));
             if (options.gotoError) {
                 throw options.gotoError;
+            }
+
+            if (options.neverReports) {
+                return;
             }
 
             await post(new URL(url).origin + "/api/result", JSON.stringify(options.result));
@@ -78,6 +91,11 @@ function fakeBrowser(options: { result?: any, gotoError?: Error, hasPage?: boole
         visited: [],
         closed: 0,
         newPages: 0,
+        emitPage: (event) => {
+            closedEarly = event;
+            (others[event] || []).forEach((listener) => listener());
+        },
+        on: () => {},
         pages: async () => options.hasPage === false ? [] : [ page ],
         newPage: async () => {
             browser.newPages++;
@@ -212,6 +230,33 @@ describe("execute puppeteer", function () {
             assert.equal(browser.closed, 1, "a failure to close is not reported over the real one");
         });
 
+        it("fails a run whose page closes before it has reported, and closes the browser", async () => {
+            const browser = fakeBrowser({ neverReports: true });
+            const run = _runPuppeteerTarget("browser", graphs, { bindAddress: "127.0.0.1", browserNoActivityTimeout: 0 }, Promise.resolve(browser));
+            const failed = run.then(() => null, (e) => e);
+
+            browser.emitPage("close");
+            const failure = await failed;
+
+            assert.isTrue(_isUserError(failure));
+            assert.equal(failure.message, "The tests' page was closed before the run was over.");
+            assert.equal(browser.closed, 1);
+        });
+
+        it("takes the end of the page, once it has reported, as the end of the run", async () => {
+            const browser = fakeBrowser({ result: { summary: { passed: 1 } } });
+            const orgClose = browser.close;
+            browser.close = () => {
+                browser.emitPage("close");
+
+                return orgClose();
+            };
+
+            const result = await _runPuppeteerTarget("browser", graphs, { bindAddress: "127.0.0.1" }, Promise.resolve(browser));
+
+            assert.deepEqual(result.summary, { passed: 1 });
+        });
+
         it("passes on a failed run the page reports", async () => {
             const browser = fakeBrowser({ result: { error: "the page crashed" } });
 
@@ -279,6 +324,58 @@ describe("execute puppeteer", function () {
             assert.isTrue(browser.launchedWith.headless);
             assert.includes(browser.launchedWith.args.join(" "), "--no-sandbox");
             assert.includes(browser.launchedWith.args.join(" "), "--disable-web-security");
+        });
+
+        it("adds the flags it is given after its own, and the Chrome the environment names", async () => {
+            fakePackage("puppeteer", LAUNCH);
+            const saved = process.env.PUPPETEER_EXECUTABLE_PATH;
+            delete process.env.PUPPETEER_EXECUTABLE_PATH;
+
+            try {
+                const own = (await _launchPuppeteerBrowser(project)).launchedWith;
+                assert.isUndefined(own.executablePath, "puppeteer finds its own");
+
+                process.env.PUPPETEER_EXECUTABLE_PATH = "/opt/chrome";
+                const given = (await _launchPuppeteerBrowser(project, [ "--lang=de", "--mute-audio" ])).launchedWith;
+                assert.deepEqual(given.args, own.args.concat([ "--lang=de", "--mute-audio" ]));
+                assert.equal(given.executablePath, "/opt/chrome");
+            } finally {
+                if (saved === undefined) {
+                    delete process.env.PUPPETEER_EXECUTABLE_PATH;
+                } else {
+                    process.env.PUPPETEER_EXECUTABLE_PATH = saved;
+                }
+            }
+        });
+
+        it("reports a Chrome that is not installed as a user error that says how to install it", async () => {
+            fakePackage("puppeteer", "exports.launch = () => Promise.reject(new Error(\"Could not find Chrome (ver. 150.0.0.0). This can occur if either\\n" +
+                " 1. you did not perform an installation before running the script or\\n 2. your cache path is incorrectly configured (which is: /home/me/.cache/puppeteer).\\nFor (2), check out our guide.\"));\n");
+
+            const failure = await launchFailure();
+
+            assert.isTrue(_isUserError(failure));
+            assert.equal(failure.message, "Puppeteer found no Chrome to run the tests in: Could not find Chrome (ver. 150.0.0.0). Puppeteer looked in /home/me/.cache/puppeteer.");
+            assert.deepEqual(_userErrorHints(failure).slice(0, 2), [ "npx puppeteer browsers install chrome", "Or set PUPPETEER_EXECUTABLE_PATH to a Chrome that is already installed." ]);
+        });
+
+        it("reports puppeteer-core with no Chrome to start as a user error", async () => {
+            fakePackage("puppeteer", "exports.launch = () => Promise.reject(new Error(\"An `executablePath` or `channel` must be specified for `puppeteer-core`\"));\n");
+
+            const failure = await launchFailure();
+
+            assert.isTrue(_isUserError(failure));
+            assert.includes(failure.message, "Puppeteer found no Chrome to run the tests in: An `executablePath`");
+        });
+
+        it("reports a Chrome that does not start as a user error, with all it said", async () => {
+            fakePackage("puppeteer", "exports.launch = () => { throw new Error(\"Failed to launch the browser process!\\nlibnss3.so: cannot open\"); };\n");
+
+            const failure = await launchFailure();
+
+            assert.isTrue(_isUserError(failure));
+            assert.equal(failure.message, "Chrome could not be started: Failed to launch the browser process!\nlibnss3.so: cannot open");
+            assert.includes(_userErrorHints(failure)[0], "https://pptr.dev/troubleshooting");
         });
 
         it("imports a puppeteer that cannot be required", async () => {

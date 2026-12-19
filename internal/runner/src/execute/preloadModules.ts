@@ -12,14 +12,21 @@ import { _userError } from "../internal/userError";
 
 export function _preloadModules(modules: string[], cwd: string) {
     arrForEach(modules, (mod) => {
+        // What was found, whether or not it then loaded
+        const files: string[] = [];
+
         try {
-            // eslint-disable-next-line security/detect-non-literal-require, @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
-            require(require.resolve(mod, {
+            files.push(require.resolve(mod, {
                 paths: [cwd]
             }));
+
+            // eslint-disable-next-line security/detect-non-literal-require, @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+            require(files[0]);
         } catch (e: any) {
             const fallbackPath = path.resolve(cwd, mod);
             try {
+                files.push(require.resolve(fallbackPath));
+
                 // eslint-disable-next-line security/detect-non-literal-require, @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
                 require(fallbackPath);
             } catch (fallbackError: any) {
@@ -28,7 +35,7 @@ export function _preloadModules(modules: string[], cwd: string) {
                 // required it add nothing the user can act on.
                 throw _userError("Failed to preload '" + mod + "'\n" + msg, [
                     "--require/--file values are resolved as a module first, then as a path relative to " + cwd.replace(/\\/g, "/") + "."
-                ]);
+                ], files);
             }
         }
     });

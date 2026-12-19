@@ -6,6 +6,7 @@
  * Licensed under the MIT license.
  */
 
+import { IPromise } from "@nevware21/ts-async";
 import { IAssertInstCore } from "./IAssertInstCore";
 import { IDeepOp } from "./ops/IDeepOp";
 import { IIsOp } from "./ops/IIsOp";
@@ -328,12 +329,16 @@ export interface IAssertInst extends INotOp<IAssertInst>, IAssertInstCore, IEqua
      * outer chain's modifiers; clauses run in order and stop at the first that passes. When all fail,
      * the failure lists what each clause reported. A `not` before the `or` negates it as a whole,
      * so it then passes only when every clause fails. A clause's own failures are never reported to
-     * assertion listeners or deferred onto the running test; only the combined verdict is. Clauses
-     * must be synchronous -- one that returns a promise is an `AssertionFatal` -- and an
-     * `AssertionFatal` or any non-assertion error thrown by a clause is propagated unchanged.
+     * assertion listeners or deferred onto the running test; only the combined verdict is. An
+     * `AssertionFatal` or any non-assertion error from a clause is propagated unchanged.
+     *
+     * A clause may be asynchronous: once one returns a promise, `or` returns a promise of the
+     * instance, which must be awaited. The clause passes when its promise resolves and fails when it
+     * rejects with an assertion failure, and the clauses after it run once it has settled. Its type
+     * says so: `or` is typed as returning a promise whenever a clause is typed as returning one.
      *
      * @param clauses - One or more functions, each performing an assertion on the instance it is given.
-     * @returns The current instance, for further chaining.
+     * @returns The current instance, for further chaining, or a promise of it once a clause returns a promise.
      * @since 0.2.0
      * @example
      * ```typescript
@@ -342,9 +347,13 @@ export interface IAssertInst extends INotOp<IAssertInst>, IAssertInstCore, IEqua
      * expect(5).or(e => e.is.string(), e => e.is.number());      // Passes
      * expect(5).or(e => e.is.above(10), e => e.is.below(0));     // Fails: both clauses fail
      * expect(5).not.or(e => e.is.string(), e => e.is.above(10)); // Passes: neither clause passes
+     * await expect(5).or(async e => e.is.string(), e => e.is.number()); // Passes, once awaited
      * ```
      */
-    or(...clauses: Array<(inst: IAssertInst) => any>): this;
+    or<C extends Array<(inst: IAssertInst) => any>>(...clauses: C): true extends {
+        // Whether each clause is typed as returning a promise; `any` is not taken to be one
+        [K in keyof C]: C[K] extends (inst: IAssertInst) => infer U ? (0 extends (1 & U) ? false : U extends PromiseLike<any> ? true : false) : false
+    }[number] ? IPromise<this> : this;
 
     ok(evalMsg?: MsgSource): IAssertInst;
 

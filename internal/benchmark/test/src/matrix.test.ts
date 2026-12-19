@@ -62,8 +62,7 @@ describe("benchmark matrix", () => {
             assert.equal(arm.args[0], paths.TRIPWIRE_BIN);
             assert.isTrue(arm.args.indexOf("--target") === -1, "node is the CLI's default target");
             assert.isTrue(arm.args.indexOf("--type-check") !== -1);
-            assert.deepEqual(arm.args.slice(-2), [ "--", "--trace-uncaught" ]);
-            assert.isTrue(arm.args.indexOf("./test/src/!(browser|worker)/**/*.test.ts") !== -1);
+            assert.equal(arm.args[arm.args.length - 1], "./test/src/!(browser|worker)/**/*.test.ts");
         });
 
         it("names the target for the browser and worker", () => {
@@ -72,7 +71,6 @@ describe("benchmark matrix", () => {
 
             assert.deepEqual(browser.args.slice(1, 3), [ "--target", "browser" ]);
             assert.deepEqual(worker.args.slice(1, 3), [ "--target", "worker" ]);
-            assert.isTrue(browser.args.indexOf("--") === -1, "node options only apply to the node target");
         });
 
         it("instruments node runs through nyc and the others through the CLI's own --coverage", () => {

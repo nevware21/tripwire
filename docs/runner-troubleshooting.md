@@ -8,10 +8,19 @@ entry states the error text verbatim so it can be matched against build output.
 - [TypeScript: duplicate global declarations](#typescript-duplicate-global-declarations)
   (`@types/mocha`, `@types/jest`, `@types/jasmine`)
   - [After the fix, jest matchers stop type-checking](#after-the-fix-jest-matchers-stop-type-checking)
+- [`has no JavaScript API to compile test files with`](#has-no-javascript-api-to-compile-test-files-with)
+  (TypeScript 7)
 - [ReferenceError: describe is not defined](#referenceerror-describe-is-not-defined)
 - [`Unsupported option: --x`](#unsupported-option---x)
 - [`No tests were executed`](#no-tests-were-executed)
-- [A failing `before`/`after` hook did not fail the build](#a-failing-beforeafter-hook-did-not-fail-the-build)
+- [Every test passed, but the run failed](#every-test-passed-but-the-run-failed) (`Hook failures`,
+  `Uncaught errors`)
+- [`promise rejections were never handled`](#promise-rejections-were-never-handled)
+- [`The tests gave no sign of life`](#the-tests-gave-no-sign-of-life), or their page was reloaded
+- [`Timeout of 2000ms exceeded` on the interactive page](#timeout-of-2000ms-exceeded-on-the-interactive-page)
+  (a hidden page)
+- [`Cannot find module` in the browser or the worker](#cannot-find-module-in-the-browser-or-the-worker)
+- [`Puppeteer found no Chrome to run the tests in`](#puppeteer-found-no-chrome-to-run-the-tests-in)
 - [`--type-check` passes, but a test with a type error still ran](#--type-check-passes-but-a-test-with-a-type-error-still-ran)
 - [Type errors are being reported when I did not ask for them](#type-errors-are-being-reported-when-i-did-not-ask-for-them)
 - [An error printed a wall of `at yo (tripwire.js:2:143518)`](#an-error-printed-a-wall-of-at-yo-tripwirejs2143518)
@@ -249,6 +258,35 @@ still has to be migrated the same way.
 
 ---
 
+## `has no JavaScript API to compile test files with`
+
+**Symptom** -- every run stops before a test runs, with or without `--type-check`:
+
+```
+Error: The 'typescript' 7.0.2 found from '/work/app' has no JavaScript API to compile test files with: TypeScript 7 is a native compiler without one.
+
+  npm install --save-dev typescript@6
+  TypeScript 5 works too: npm install --save-dev typescript@5
+  Found at /work/app/node_modules/typescript/lib/version.cjs
+```
+
+**Cause** -- tripwire compiles `.ts` test files through the TypeScript compiler's JavaScript API,
+using the project's own `typescript` package, on every run. TypeScript 7 is a native compiler: its
+`typescript` package gives its version and nothing to compile with. A bare `npm install typescript`
+now installs 7.
+
+**Fix** -- install TypeScript 6 or 5 in the project:
+
+```bash
+npm install --save-dev typescript@6
+```
+
+`TypeScript runtime not found` is the same fix: no `typescript` was found from the working
+directory at all. See [TypeScript versions](test-runner.md#typescript-versions) for what each
+version supports.
+
+---
+
 ## ReferenceError: describe is not defined
 
 Covers `describe`, `it`, the hooks, `assert`/`expect`, and the Mocha-only `context`/`specify`
@@ -315,25 +353,165 @@ The run exits non-zero.
 
 ---
 
-## A failing `before`/`after` hook did not fail the build
+## Every test passed, but the run failed
 
-**Symptom** -- the run reports every test passing and exits `0`, ending with:
+**Symptom** -- the summary counts no failed test, and the run exits non-zero, ending with one of:
 
 ```
-1 hook failed during this run -- run with --fail-on-hook to fail the run on them.
+Run failed: 1 hook failed. (--no-fail-on-hook only warns of it)
 ```
 
-**Cause** -- by design. A lifecycle hook failure belongs to no test, so it is recorded and
-reported but does not change the exit code on its own.
+```
+Run failed: 1 error that nothing caught, thrown while no test was running.
+```
 
-**Fix** -- add [`--fail-on-hook`](test-runner.md#hook-failures) (or `"failOnHook": true` in
-`.tripwirerc`), which reports each failing hook in full and exits non-zero. Recommended for CI.
+**Cause** -- something failed that belongs to no test, so that no count shows it: a lifecycle hook, or
+code that a test file or a test that had ended left running, such as a timer's callback. Each is listed
+above that line, under `Hook failures` or `Uncaught errors`, with where it failed. Mocha, Karma
+and Jest fail a run on both too.
+
+**Fix** -- for a hook, what it does. For an uncaught error, the test it came `after`: wait there for
+what it starts, or stop it in an `afterEach`. While a suite is being moved to tripwire,
+[`--no-fail-on-hook`](test-runner.md#hook-failures) (or `"failOnHook": false` in `.tripwirerc`) only
+warns of failing hooks. There is no such option for uncaught errors.
 
 Related: a failing `before`/`after` also stops the suite it belongs to, so its tests are reported
 as **skipped** rather than failed. It does *not* stop the rest of the run -- the sibling suites
 have their own fixtures and run normally. See
 [hook failure handling](test-execution-flow.md#hook-failure-handling) for exactly what each hook
 group does to a run.
+
+---
+
+## `promise rejections were never handled`
+
+**Symptom** -- the run passes and exits `0`, but warns, on the `node` target:
+
+```
+2 promise rejections were never handled -- as in Mocha, the run does not fail on them; NODE_OPTIONS=--unhandled-rejections=strict makes each one a failure
+  Error: connection reset  (reported during api > retries a failed request)
+  closed  (reported after api > closes the socket)
+```
+
+Or, once the run is over, as it happens:
+
+```
+A promise rejection was never handled, after the run was over: Error: socket hang up
+```
+
+**Cause** -- a promise was rejected and nothing handled it. As in Mocha, that does not fail the run:
+a test often leaves one on purpose. Each is named, up to three of them, with the test or hook that was
+running, or that had just ended, when Node reported it, or `before the tests started`. Node
+reports a rejection only once the code that is running has nothing left to do without waiting, so a
+rejection a synchronous test makes is reported with the last of the tests that ran with it, in the
+same suite or a later one. One reported after the run is over came from a timer or a socket the
+tests left open.
+
+**Fix** -- handle the promise (`await` it, return it, or give it a `.catch`) in the test named, or
+in a test that ran just before it. To have such a rejection fail the run instead, give Node a mode of
+its own, which tripwire then leaves in charge: Node throws each one, which fails the test that was
+running, or, with none running, the run:
+
+```bash
+NODE_OPTIONS=--unhandled-rejections=strict npx tripwire "test/**/*.test.ts"
+```
+
+---
+
+## `The tests gave no sign of life`
+
+**Symptom** -- a `browser` or `worker` run ends with one of:
+
+```
+Error: The tests gave no sign of life for 30 seconds, while this was running: parser > handles a deep tree
+```
+
+```
+Error: The tests' page was reloaded, or left for another, while this was running: login > submits the form
+```
+
+```
+Error: The tests' page crashed: Page crashed!
+```
+
+**Cause** -- the page can no longer report a result, where the run would otherwise wait for one for
+good. The first is code that never returns, such as an endless loop: a timeout cannot end a test that
+never lets a timer run. In the second, the test named did what takes a page elsewhere:
+`location.reload()`, `location.href = ...`, a form's `submit()` or a link's `click()`. In the third,
+Chrome ended the page, most often because it ran out of memory.
+
+**Fix** -- in the test that is named. Replace what navigates with a stub, or call `preventDefault()` on
+the event. Where the code is only slow, and runs for longer than 30 seconds without a pause, raise
+[`--browser-no-activity-timeout`](test-runner.md#when-the-page-cannot-finish), or set it to `0` for no
+limit.
+
+---
+
+## `Timeout of 2000ms exceeded` on the interactive page
+
+**Symptom** -- in an `open` or `manual` session on the `browser` target, a test that waits on timers
+fails, though it passes in a puppeteer run, or when it is run again:
+
+```
+Timeout of 2000ms exceeded
+```
+
+and the **Runner Log** says:
+
+```
+This page was hidden during the run: a browser runs a hidden page's timers about once a second, so a test that waits on a few of them in a row may have timed out. Run it again with the page in view.
+```
+
+**Cause** -- a browser runs the timers of a hidden page -- in a tab behind another, or in a window that
+is minimized or covered -- about once a second, so five 5ms timers in a row take five seconds. The
+run the page starts by itself waits for the page to be shown, but a run goes on, slowed, once the page
+is hidden during it, as when you switch to another window. A puppeteer run's browser is started
+without this throttling, and a worker's timers are not slowed.
+
+**Fix** -- keep the page in view while it runs, and run the test again: **Run Again**, or the test's
+**run again** control.
+
+---
+
+## `Cannot find module` in the browser or the worker
+
+**Symptom** -- a test file that runs on the `node` target fails on `browser` or `worker`:
+
+```
+Cannot find module 'fs' (required by /__tripwire__/vendor/some-package@1.0.0/index.js): it is neither installed nor one of the tests' own, or it is one of Node.js's, which browsers and workers do not have. Require it only where it exists, or run what needs it with --target node
+```
+
+**Cause** -- the module is one of Node's own, which a page does not have, or is not installed. It is
+thrown as the `require` is reached, so that one the code can do without may be guarded.
+
+A puppeteer run that cannot find one of its own modules -- tripwire's, or one of the tests' -- had a
+script that did not run, and says why in place of this: the syntax error, at its line in the file, as
+the `node` target does. This message stays in the page's log, and is not printed. The interactive
+page's log has only this message: run the tests once with puppeteer, or on `node`, to see the error.
+
+**Fix** -- guard it (`try { ... } catch (e) { ... }`, or a check of `typeof window`), or keep the test
+file to the `node` target, by a folder of its own (`"test/!(node)/**/*.test.ts"`) or `--ignore`. For a
+package that has a file for browsers, make sure its package.json says so, in its `exports` or its
+`browser` field: see [modules in the browser and the worker](test-runner.md#modules-in-the-browser-and-the-worker).
+
+---
+
+## `Puppeteer found no Chrome to run the tests in`
+
+**Symptom** -- a `browser` or `worker` run stops before any test:
+
+```
+Error: Puppeteer found no Chrome to run the tests in: Could not find Chrome (ver. 150.0.7871.24). Puppeteer looked in /home/me/.cache/puppeteer.
+```
+
+**Cause** -- the `puppeteer` package is installed, and the Chrome it uses is not: an install script that
+did not run (`npm ci --ignore-scripts`, pnpm's and rush's defaults), or a cache folder that a CI job
+does not keep. `puppeteer-core` never installs one.
+
+**Fix** -- `npx puppeteer browsers install chrome`, or set `PUPPETEER_EXECUTABLE_PATH` to a Chrome that
+is already installed. A Chrome that is there but does not start is reported as
+`Chrome could not be started`, with what it said: in a minimal Linux image it is most often a missing
+[system library](https://pptr.dev/troubleshooting).
 
 ---
 
@@ -524,6 +702,14 @@ shown -- a page pointed at this machine by one name after another is not one any
 Refused GET /__tripwire__/browser: this server answers only to this machine's own names: it was reached as tests, which is not one -- add that name with --allowed-host
 ```
 
+Behind a forwarder that passes each request on as sent to this machine (`localhost`), the page
+loads, but nothing it sends is taken -- not the run's result, a log line or an Appearance choice --
+and the runner prints, once for that name:
+
+```
+Refused POST /api/result: only the runner's own page may send to this server: this came from a page reached as box-4000.app.github.dev, which is not the name it was sent to -- add that name with --allowed-host
+```
+
 **Cause** -- the server answers a request only when it was sent to one of this machine's own names:
 loopback (`localhost`, and any name ending `.localhost`), an IP address, `--bind-address`, its host
 name in full and short, and that short name with a local network's suffix (`box.local`, `box.lan`,
@@ -532,11 +718,15 @@ name in full and short, and that short name with a local network's suffix (`box.
 of `/etc/resolv.conf`). A request to any other name could come from another site's page that has
 pointed its own name at this machine (DNS rebinding): to the browser, that page is the server's own
 origin, so it could read every file the server serves and post results of its own. A tunnel's or
-port forwarder's public name, or a container's service name, is not one the server can know.
+port forwarder's public name, or a container's service name, is not one the server can know. A
+forwarder that sends each request on to `localhost` leaves the page's own name in what the page
+posts (its `Origin`), which must be the name the post was sent to or one the run allows.
 
-**Fix** -- name the host the page is reached by: `--allowed-host tests`, or
-`--allowed-host .app.github.dev` for every name in that domain (`allowedHosts` in a config file).
-Opening the page by the machine's IP address needs nothing allowed.
+**Fix** -- name the host the page is reached by: `--allowed-host tests`, or the forwarded name
+itself, `--allowed-host box-4000.app.github.dev` (`allowedHosts` in a config file).
+`--allowed-host .app.github.dev` allows every name in that domain, other people's forwarded pages
+among them, so the exact name is the narrower choice. Opening the page by the machine's IP address
+needs nothing allowed.
 
 ---
 

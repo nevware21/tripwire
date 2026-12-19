@@ -6,6 +6,7 @@
  * Licensed under the MIT license.
  */
 
+import * as fs from "fs";
 import * as path from "path";
 import { _loadUxProvider } from "../client/loadUxProvider";
 import { IServerContext } from "../interfaces/IServerContext";
@@ -14,11 +15,15 @@ import { _reportResultApiHandler } from "../server/handlers/api/reportResult";
 import { scriptApiHandler } from "../server/handlers/api/scriptPayload";
 import { IBrowserWorkerModuleGraph, IGraphBuilders } from "./browser";
 import { _instrumentPayloadForCoverage } from "./coverage";
+import { _getCompileProvider } from "./compile";
+import { _findInlineMap } from "./inlineMap";
 import { _buildBundledModuleAsset, _buildModuleAssetRegistry } from "./moduleAssets";
+import { _isSameCode, createServedMapper, IServedModule } from "./stackPositions";
 import { _createRunPayload } from "./runPayload";
+import { _servedSyntaxError } from "./syntaxErrors";
 import { _loadRunnerWorkerScript } from "./worker";
 import { IPromise } from "@nevware21/ts-async";
-import { asString, objHasOwnProperty, strSubstring } from "@nevware21/ts-utils";
+import { arrForEach, asString, objHasOwnProperty, strSubstring } from "@nevware21/ts-utils";
 import { _getAssetFile, _getInlineMapAsset, _getRunnerBinAsset, _getSourceAsset, _getVendorAsset, _normalizeAssetUrl } from "./assets";
 import { _startServer } from "../server/server";
 import { _userError } from "../internal/userError";
@@ -70,10 +75,41 @@ interface ITargetSession {
     payload: any;
     moduleAssets: Record<string, string>;
     rawAssets: Record<string, string>;
+    served: IServedModule[];
+}
+
+/**
+ * The source map of a module the page was served, made now when it was served without one: a run that has no
+ * failure in a file never pays for the file's map.
+ * @returns The map, `null` for a module that is served as it was written, or `undefined` when the file no
+ * longer compiles to what the page was served.
+ */
+function _getServedMap(served: IServedModule, cwd: string, parsed: any): any {
+    const inline = _findInlineMap(served.code);
+    if (inline) {
+        return inline.map;
+    }
+
+    if (!/\.tsx?$/i.test(served.moduleId)) {
+        return null;
+    }
+
+    // eslint-disable-next-line security/detect-non-literal-fs-filename
+    const source = fs.readFileSync(served.moduleId, "utf8");
+    const compiled = _getCompileProvider().transpile(served.moduleId, source, cwd, true, parsed.project || undefined, parsed.tsconfigOverrides || undefined);
+    const made = _findInlineMap(compiled);
+
+    return made && _isSameCode(strSubstring(compiled, 0, made.index), served.code) ? made.map : undefined;
 }
 
 export interface IBrowserRunnerSession {
     server: IServer;
+
+    /**
+     * Gives what the page has printed the places in the test files, and its other modules, for those in
+     * what it was served.
+     */
+    mapText(text: string): string;
 
     /**
      * Arms a fresh completion promise and returns it -- resolves/rejects the *next* time the
@@ -141,10 +177,11 @@ export async function _startBrowserRunnerSession(graphBuilders: IGraphBuilders, 
     function _assemble(target: InteractiveTarget, graph: IBrowserWorkerModuleGraph): ITargetSession {
         const instrumentedModules = _instrumentGraphModules(graph, cwd, parsed);
         const bundleUrl = target === "worker" ? _BUNDLE_WORKER_URL : _BUNDLE_BROWSER_URL;
+        const served: IServedModule[] = [];
 
         const moduleAssets: Record<string, string> = useBundle
             ? (() => {
-                const bundle = _buildBundledModuleAsset(instrumentedModules, graph.moduleUrls, bundleUrl);
+                const bundle = _buildBundledModuleAsset(instrumentedModules, graph.moduleUrls, bundleUrl, served);
                 const assets: Record<string, string> = {};
                 assets[bundleUrl] = bundle.code;
                 if (bundle.map) {
@@ -152,7 +189,7 @@ export async function _startBrowserRunnerSession(graphBuilders: IGraphBuilders, 
                 }
                 return assets;
             })()
-            : _buildModuleAssetRegistry(instrumentedModules, graph.moduleUrls);
+            : _buildModuleAssetRegistry(instrumentedModules, graph.moduleUrls, served);
 
         const payload = _createRunPayload(graph, parsed);
         // The worker target has no host document to embed <script> tags into, so it needs an
@@ -175,7 +212,7 @@ export async function _startBrowserRunnerSession(graphBuilders: IGraphBuilders, 
             : [];
         const frameHtml = _buildTestFrameHtml(target, moduleScriptUrls);
 
-        return { frameHtml, payload, moduleAssets, rawAssets: graph.rawAssets };
+        return { frameHtml, payload, moduleAssets, rawAssets: graph.rawAssets, served };
     }
 
     // The lazy, per-target build cache: the first request for a target builds and caches its
@@ -205,6 +242,30 @@ export async function _startBrowserRunnerSession(graphBuilders: IGraphBuilders, 
             browserSession ? pick(browserSession) : {},
             workerSession ? pick(workerSession) : {}
         );
+    }
+
+    function _servedModules(): IServedModule[] {
+        let modules: IServedModule[] = [];
+        arrForEach(["browser", "worker"], (target) => {
+            const session = sessionCache.tryPeek(target as InteractiveTarget);
+            if (session) {
+                modules = modules.concat(session.served);
+            }
+        });
+
+        return modules;
+    }
+
+    const getMap = (served: IServedModule) => _getServedMap(served, cwd, parsed);
+    const mapText = createServedMapper(_servedModules, getMap);
+
+    /** Gives the stacks a run's result has the places in the test files, as its log has them. */
+    function _mapFailures(failures: { stack?: string }[] | undefined) {
+        arrForEach(failures || [], (failure) => {
+            if (failure.stack) {
+                failure.stack = mapText(failure.stack);
+            }
+        });
     }
 
     // Resettable rather than a single fixed promise: a one-shot interactive/puppeteer run only
@@ -316,6 +377,11 @@ export async function _startBrowserRunnerSession(graphBuilders: IGraphBuilders, 
                             // Do NOT set COEP on the test-frame: COEP:require-corp causes Chrome to
                             // block same-origin worker scripts with ERR_BLOCKED_BY_RESPONSE.
                             request.res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+                            // No frame-ancestors or X-Frame-Options: a browser checks them against every page
+                            // above the frame, so they would block it whenever the runner's page is itself held
+                            // in a frame (VS Code's Simple Browser, a preview pane). The frame and the page hear
+                            // and answer each other alone, on this origin (isOwnMessage in ui/utils.ts), so
+                            // another site's page that framed either can neither run the tests nor read them
                             request.res.end(sessionCache.peek(frameTarget).frameHtml);
                             return;
                         }
@@ -342,7 +408,7 @@ export async function _startBrowserRunnerSession(graphBuilders: IGraphBuilders, 
             ];
         },
         logMsg: (msg) => {
-            console.log(msg);
+            console.log(mapText(msg));
         },
         verbose: !!parsed.verbose,
         bindAddress: parsed.bindAddress,
@@ -455,8 +521,10 @@ export async function _startBrowserRunnerSession(graphBuilders: IGraphBuilders, 
 
             if (result && result.error) {
                 // The run's own error, the page's or the server's (a result too long to keep): the
-                // user's to read, not a failure of the runner's
-                rejectCompletion(_userError(asString(result.error)));
+                // user's to read, not a failure of the runner's. A script with a syntax error registers
+                // none of its modules, and the page knows only that one is not there
+                const error = asString(result.error);
+                rejectCompletion(_userError(_servedSyntaxError(error, _servedModules(), getMap) || mapText(error)));
                 return;
             }
 
@@ -465,6 +533,8 @@ export async function _startBrowserRunnerSession(graphBuilders: IGraphBuilders, 
                 return;
             }
 
+            _mapFailures(result.summary.hookFailures);
+            _mapFailures(result.summary.uncaughtErrors);
             resolveCompletion(result);
         }
     };
@@ -473,6 +543,7 @@ export async function _startBrowserRunnerSession(graphBuilders: IGraphBuilders, 
 
     return {
         server,
+        mapText,
         nextCompletion: () => _armNextCompletion(),
         getWatchFiles: (target: InteractiveTarget) => sessionCache.getWatchFiles(target),
         prepare: (target: InteractiveTarget) => {

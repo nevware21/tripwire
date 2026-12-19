@@ -6,7 +6,7 @@
  * Licensed under the MIT license.
  */
 
-import { arrAppend, arrForEach, arrIndexOf, asString, dumpObj, getDeferred, ICachedValue, isArray, isFunction, isPrimitive, objDefine } from "@nevware21/ts-utils";
+import { arrAppend, arrForEach, arrIndexOf, arrSome, asString, dumpObj, getDeferred, ICachedValue, isArray, isFunction, isPrimitive, objDefine } from "@nevware21/ts-utils";
 import { _noOpFn } from "../internal/_noOp";
 import { escapeAnsi, yellow } from "@nevware21/chromacon";
 import { _defaultFormatters } from "../internal/_defaultFormatters";
@@ -245,15 +245,8 @@ export function createFormatMgr(cfg: IConfigInst, parent?: IFormatManager): IFor
     }
 
     function _forEach(callback: (formatter: IFormatter) => void | number): void {
-        let done = false;
-
         // Add own formatters first (they have higher priority - checked first)
-        arrForEach(_formatters, (formatter: IFormatter): void | number => {
-            if (callback(formatter) === -1) {
-                done = true;
-                return -1;
-            }
-        });
+        const done = arrSome(_formatters, (formatter: IFormatter) => callback(formatter) === -1);
 
         // Add parent formatters (they have lower priority - checked after own formatters)
         if (parent && !done) {

@@ -106,12 +106,8 @@ const RUNNERS = [
 
             args.push("-p", suite.tsconfig, suite.specs[target]);
 
-            if (target === "node") {
-                args.push("--", "--trace-uncaught");
-
-                if (opts.coverage) {
-                    args = _withNyc(key, args);
-                }
+            if (target === "node" && opts.coverage) {
+                args = _withNyc(key, args);
             }
 
             return { key, file: process.execPath, args, cwd: suite.dir, env: {} };

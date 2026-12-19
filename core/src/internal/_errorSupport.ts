@@ -7,8 +7,8 @@
  */
 
 import {
-    arrMap, asString, getLazy, getWritableDeferred, ILazyValue, isArray, isObject, newSymbol, objDefine, objForEachKey,
-    objHasOwnProperty, objIs, objKeys, strStartsWith, strTrim
+    arrIndexOf, arrMap, asString, getLazy, getWritableDeferred, ILazyValue, isArray, isObject, mathMin, newSymbol, objDefine, objForEachKey,
+    objHasOwnProperty, objIs, objKeys, strSplit, strStartsWith, strSubstring, strTrim
 } from "@nevware21/ts-utils";
 import { captureStack } from "../internal/captureStack";
 import { _formatValue } from "./_formatValue";
@@ -20,12 +20,22 @@ import { IAssertionErrorOrgValues } from "../assert/interface/IAssertionErrorOrg
 
 export const cStackDetail = newSymbol("@nevware21/tripwire#_$stackDetail");
 
+/**
+ * @internal
+ * @ignore
+ * Set, not enumerable, on AssertionError's prototype, so on each error of its family, whose message also
+ * describes its props when it is built while an assertion scope is active (see {@link _setMessage}). Any
+ * other error -- a TimeoutError, AbortError or SkipError, whose props say nothing an assertion was doing --
+ * has only its own wording.
+ */
+export const cScopedMessage = newSymbol("@nevware21/tripwire#_$scopedMessage");
+
 function _formatLines(value: string, indent: string): string {
-    let lines = strTrim(value).split("\n");
+    let lines = strSplit(strTrim(value), "\n");
     let fmt = arrMap(lines, (line) => indent + line).join("\n");
 
     while (strStartsWith(fmt, "\n") || strStartsWith(fmt, "\r")) {
-        fmt = fmt.substring(1);
+        fmt = strSubstring(fmt, 1);
     }
 
     return fmt;
@@ -36,9 +46,9 @@ function _formatLines(value: string, indent: string): string {
  * @ignore
  * Formats the properties of the error for display.
  *
+ * @param opts - The formatting options of the active scope, or null when no scope is active.
  * @param props - The properties to format.
- * @param ctx - The format context to use for formatting values, or null if not available.
- * @returns A formatted string representation of the properties.
+ * @returns A formatted string representation of the properties, or an empty string when no scope is active.
  */
 function _formatProps(opts: IConfigInst | null, props: any): string {
     if (props && opts) {
@@ -105,13 +115,13 @@ function _formatProps(opts: IConfigInst | null, props: any): string {
 function _findStackSubsetPos(needle: string[], haystack: string[]): number {
     let searchFrom = 0;
     while (searchFrom < haystack.length) {
-        let pos = haystack.indexOf(needle[0], searchFrom);
+        let pos = arrIndexOf(haystack, needle[0], searchFrom);
         if (pos === -1) {
             return -1;
         }
 
         // Only compare as many lines as are actually available in the haystack from pos
-        let matchLen = Math.min(needle.length, haystack.length - pos);
+        let matchLen = mathMin(needle.length, haystack.length - pos);
         let isMatch = true;
         for (let lp = 1; isMatch && lp < matchLen; lp++) {
             isMatch = haystack[pos + lp] === needle[lp];
@@ -200,41 +210,52 @@ function _setStack(theError: Error, getStack: () =>string) {
     }
 }
 
+/**
+ * @internal
+ * Gives the error its message, which is settled here, as the error is built, so it is the same in every
+ * runtime and for whoever reads it: the assertion that examines the failure, a listener notified of it or the
+ * runner that reports it. Left until it is first read, it would depend on who reads it, and up to Node 20 V8
+ * does so itself, as {@link _setStack} replaces the captured stack.
+ *
+ * An AssertionError, or one of its family (marked by {@link cScopedMessage}), built while an assertion scope
+ * is active also describes its props after its own wording (` ::: running "equal()" with (1) and props:
+ * {...}`), as in 0.1.8: the operation path, the actual value and the rest of its details, using that scope's
+ * formatting options. One built outside of any scope, and any other error, has only its own wording, as
+ * always has the stack's copy of the message, by which `or()` lists each failed clause.
+ * @param theError - The error, with its props and inner exception already set.
+ * @param getMessage - Gets the error's own wording.
+ */
 export function _setMessage(theError: Error, getMessage: () => string) {
-    // Only an error raised while an assertion scope is active describes its props (the operation path, the
-    // actual value and the remaining details), using that scope's formatting options; an error constructed
-    // outside of any scope keeps its plain message. The scope is resolved now, at construction, because the
-    // message itself is built lazily -- by the time a caller first reads it the scope has usually unwound.
-    let scope = _getGlobalScopeContext();
-    let scopeOpts: IConfigInst | null = scope ? scope.opts : null;
+    let message = getMessage() || EMPTY_STRING;
+    let props = (theError as any).props;
+    let scope = props && (theError as any)[cScopedMessage] ? _getGlobalScopeContext() : null;
+
+    // Neither a value that cannot be described nor an inner exception that cannot be read replaces the
+    // failure with an error of its own
+    if (scope) {
+        try {
+            message += _formatProps(scope.opts, props);
+        } catch (e) {
+            // Left with its own wording
+        }
+    }
+
+    try {
+        let innerEx: Error = (theError as any).innerException;
+        if (innerEx && innerEx.message) {
+            message = [message, "\n\nCaused by: ", innerEx.message].join("");
+        }
+    } catch (e) {
+        // Left without its cause
+    }
 
     try {
         objDefine(theError, "message", {
-            l: getWritableDeferred(() => {
-                let theMessage = getMessage() || EMPTY_STRING;
-
-                let props = (theError as any).props;
-                if (props) {
-                    theMessage = [theMessage, _formatProps(scopeOpts, props)].join("");
-                }
-
-                /*
-                 * If we have an inner exception, then we need to add the inner exception stack
-                 * and message to the existing error
-                 */
-                if ((theError as any).innerException) {
-                    let innerEx:Error = (theError as any).innerException as Error;
-
-                    if (innerEx.message) {
-                        theMessage = [theMessage, "\n\nCaused by: ", innerEx.message].join("");
-                    }
-                }
-
-                return theMessage;
-            })
+            v: message,
+            w: true
         });
     } catch (e) {
-        // Ok failed to set the stack, so lets just ignore it
+        // Ok failed to set the message, so lets just ignore it
     }
 }
 

@@ -12,8 +12,7 @@ import { CoverageData, CoverageEntry, ICoverageFilter, ICoverageInstrumenter, IC
 import { DefaultCoverageFilter } from "./filter";
 import { createInstrumenter, extractSourceMap } from "./instrumenter";
 import { NycCoverageReporter } from "./reporter";
-import { findMatchingFiles } from "../internal/globMatcher";
-import { _coverageSrcPatterns } from "../internal/coverageSrc";
+import { _findCoverageSources } from "../internal/coverageSrc";
 import { _getCompileProvider } from "../execute/compile";
 
 function _normalizePath(p: string): string {
@@ -283,8 +282,7 @@ export class DefaultCoverageProvider implements ICoverageProvider {
             existing[_normalizePath(key).toLowerCase()] = true;
         });
 
-        const allSrcFiles = findMatchingFiles(_coverageSrcPatterns(this._parsed), cwd);
-        arrForEach(allSrcFiles, (filePath) => {
+        arrForEach(_findCoverageSources(this._parsed, cwd), (filePath) => {
             const normalized = _normalizePath(filePath);
             if (existing[normalized.toLowerCase()]
                 || this.filter.isTestPath(filePath)
@@ -297,7 +295,8 @@ export class DefaultCoverageProvider implements ICoverageProvider {
                 let source = fs.readFileSync(filePath, "utf8");
                 source = _getCompileProvider().transpile(
                     filePath, source, cwd, true,
-                    this._parsed && this._parsed.project ? this._parsed.project : undefined
+                    (this._parsed && this._parsed.project) || undefined,
+                    (this._parsed && this._parsed.tsconfigOverrides) || undefined
                 );
 
                 // Extract and pass the inputSourceMap the same way instrumentPayload does for a
@@ -389,8 +388,8 @@ export function createDefaultCoverageProvider(cwd: string, parsed: any): ICovera
 
     return new DefaultCoverageProvider(
         createInstrumenter(cwd, instrumenterName),
-        new DefaultCoverageFilter(),
-        new NycCoverageReporter(parsed && parsed.coverageReporters),
+        new DefaultCoverageFilter(parsed && parsed.coverageExclude),
+        new NycCoverageReporter(parsed && parsed.coverageReporters, parsed && parsed.coverageDir),
         parsed
     );
 }

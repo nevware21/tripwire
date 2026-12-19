@@ -152,7 +152,7 @@ describe("execute compile", function () {
         it("resolves packages from the module's folder or the working directory", () => {
             const runnerDir = path.resolve(__dirname, "../../..");
 
-            assert.includes(_resolveBrowserDependency("typescript", path.join(scratch, "a.ts"), runnerDir).split(path.sep).join("/"), "/typescript/");
+            assert.includes(String(_resolveBrowserDependency("typescript", path.join(scratch, "a.ts"), runnerDir)).split(path.sep).join("/"), "/typescript/");
         });
 
         it("resolves relative imports node can find", () => {
