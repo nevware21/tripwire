@@ -171,6 +171,21 @@ describe("execute compile", function () {
             assert.equal(_resolveBrowserDependency(component, path.join(scratch, "deep", "b.ts"), scratch), component, "an absolute path");
         });
 
+        it("resolves a relative import from the module's own folder alone, never from the working directory", () => {
+            // The project's own files of the same names, which node found first when it was given the
+            // working directory too, before the module's own folder was searched for these
+            write("view.js", "module.exports = \"the project's\";");
+            write("index.js", "module.exports = \"the project's\";");
+            const component = write("test/view.jsx", "export default 1;");
+            const indexed = write("test/index.ts", "export default 2;");
+            const moduleId = path.join(scratch, "test", "a.test.ts");
+
+            assert.equal(_resolveBrowserDependency("./view", moduleId, scratch), component);
+            assert.equal(_resolveBrowserDependency("./index", moduleId, scratch), indexed);
+            assert.equal(_resolveBrowserDependency("../view", path.join(scratch, "test", "deep", "b.ts"), scratch), component);
+            assert.equal(_resolveBrowserDependency("../index", moduleId, scratch), path.join(scratch, "index.js"), "the project's own, when that is the one named");
+        });
+
         it("passes on node's error for an import it cannot find", () => {
             const moduleId = path.join(scratch, "a.ts");
             fs.mkdirSync(path.join(scratch, "empty"));

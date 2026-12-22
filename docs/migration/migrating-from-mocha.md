@@ -140,8 +140,10 @@ from `@nevware21/tripwire`:
 | `done` callback (`it("x", (done) => ...)`) | ✅ same | Detected by function arity, as in Mocha |
 | `done(err)` / `done.fail(err)` | ✅ same | |
 | Returning a `Promise` / `async` test | ✅ same | |
+| Taking `done` and returning a `Promise` | ✅ same | `done` ends it. A `done()` called after the function has returned (for an `async` one, after its first `await`) fails it with `Resolution method is overspecified` |
+| Values set on `this` | ✅ same | A suite's hooks and tests share one `this`, which inherits from the outer suite's: what a `before` sets is there for the tests, the `after` and the nested suites |
 | An `async` `describe` callback | ⚠️ different after a long wait | Not waited for: the suite is closed as the callback returns. What it declares after an `await` goes to the run's root, as in Mocha. After waiting on a timer or I/O, it goes there only if that wait ends before the runner has finished loading the test files; after a longer wait it is not run, with no error. Mocha has no such cutoff: a late `it` is missed once the root's tests have started, but a late `describe` can still run if the run has not yet finished the root's suites. Declare every suite before the callback's first `await` |
-| `this.timeout(ms)` | ✅ same | Also settable per run with `--timeout` |
+| `this.timeout(ms)` | ✅ same | Also settable per run with `--timeout`, the default for what sets none of its own |
 | `this.slow(ms)` / `this.retries(n)` | ✅ same | |
 | `this.skip()` | ✅ same | In a test or a hook |
 | `this.currentTest` | ⚠️ different shape | Exists in hooks, but is tripwire's `ITestCase` (`id`, `description`, `fn`, `only`, `skip`, `timeout`, `slow`, `retries`) -- Mocha's `.title`, `.state`, `.fullTitle()` and `.parent` are `undefined`. Use `.description` for the title |

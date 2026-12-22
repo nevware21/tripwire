@@ -161,7 +161,26 @@ describe("tripwire cli, run from source", function () {
             pass: makeProject("pass", {
                 "test/pass.test.ts": passing,
                 "setup.js": "console.log(\"setup loaded\");\n",
-                "reject.js": "Promise.reject(new Error(\"left by a preload\"));\n"
+                "reject.js": "Promise.reject(new Error(\"left by a preload\"));\n",
+                // An enum, which neither Node 18 and 20 nor the type stripping of a later Node can load. This
+                // launcher's own hook would load it whenever it came, so typedPreload.test.ts runs it through
+                // the built CLI as well
+                "typed-setup.ts": [
+                    "enum Mode { Ready = 1 }",
+                    "const ready: number = Mode.Ready;",
+                    "(globalThis as any).__typedSetup = ready;",
+                    "console.log(\"typed setup loaded: \" + ready);",
+                    ""
+                ].join("\n"),
+                "js/plain.test.js": [
+                    "const { describe, it, assert } = require(\"@nevware21/tripwire\");",
+                    "describe(\"plain\", () => {",
+                    "    it(\"sees what the typed setup set\", () => {",
+                    "        assert.equal(globalThis.__typedSetup, 1);",
+                    "    });",
+                    "});",
+                    ""
+                ].join("\n")
             }),
             fail: makeProject("fail", {
                 "test/fail.test.ts": [
@@ -171,6 +190,17 @@ describe("tripwire cli, run from source", function () {
                     "        assert.equal(1, 2);",
                     "    });",
                     "    it(\"is never reached with --bail\", () => {",
+                    "        assert.ok(true);",
+                    "    });",
+                    "});",
+                    ""
+                ].join("\n"),
+                // Another file, so another suite of the run's: --bail stopped only the failing one
+                "test/later.test.ts": [
+                    "import { describe, it, assert } from \"@nevware21/tripwire\";",
+                    "describe(\"later\", () => {",
+                    "    it(\"is in another file --bail never reaches\", () => {",
+                    "        console.log(\"the later file ran\");",
                     "        assert.ok(true);",
                     "    });",
                     "});",
@@ -322,7 +352,12 @@ describe("tripwire cli, run from source", function () {
             watchBrowserHelper: makeProject("watchBrowserHelper", Object.assign({}, BROWSER_FILES, {
                 "test/a.test.ts": BROWSER_TEST + "import { expected } from \"./helper\";\nexport const seen: number = expected;\n",
                 "test/helper.ts": WATCH_HELPER + BROKEN
-            }), BROWSER_TS_CONFIG)
+            }), BROWSER_TS_CONFIG),
+            // A test file the tsconfig leaves out, which --strict-type-check fails before anything is built
+            watchBrowserStrict: makeProject("watchBrowserStrict", BROWSER_FILES, {
+                compilerOptions: TS_CONFIG.compilerOptions,
+                files: [ "src/index.ts" ]
+            })
         };
 
         // nyc output for the coverage-report command: one file, half covered
@@ -361,6 +396,8 @@ describe("tripwire cli, run from source", function () {
             // Node reports the preload's rejection as the run waits for its server to start: to look a name up, as
             // for localhost, it waits on I/O, where for an address it does not wait at all
             { name: "preloadRejection", cwd: projects.pass, args: [ "test/**/*.test.ts", "--server", "--bind-address", "localhost", "--require", "./reject.js" ] },
+            { name: "typedPreload", cwd: projects.pass, args: [ "test/**/*.test.ts", "--require", "./typed-setup.ts" ] },
+            { name: "typedPreloadJs", cwd: projects.pass, args: [ "js/**/*.test.js", "--require", "./typed-setup.ts" ] },
             { name: "browserReporter", cwd: projects.pass, args: [ "test/**/*.test.ts", "--target", "browser", "--reporter", "./my-reporter.js" ] },
             { name: "fail", cwd: projects.fail, args: [ "test/**/*.test.ts", "--bail" ] },
             { name: "hookWarn", cwd: projects.hooks, args: [ "test/**/*.test.ts", "--no-fail-on-hook" ] },
@@ -465,6 +502,12 @@ describe("tripwire cli, run from source", function () {
                 cwd: projects.watchBrowserHelper,
                 args: [ "test/**/*.test.ts", "--target", "browser", "--watch", "--type-check" ],
                 watch: { edits: [ { file: "test/helper.ts", text: WATCH_HELPER } ] }
+            },
+            {
+                name: "watchBrowserStrict",
+                cwd: projects.watchBrowserStrict,
+                args: [ "test/**/*.test.ts", "--target", "browser", "--watch", "--type-check", "--strict-type-check" ],
+                watch: { edits: [ { file: "tsconfig.json", text: JSON.stringify(BROWSER_TS_CONFIG) } ] }
             }
         ];
 
@@ -605,8 +648,8 @@ describe("tripwire cli, run from source", function () {
 
         it("fails a run with a failing test, stopping at the first with --bail", () => {
             assert.equal(run("fail").exitCode, 1);
-            assert.includes(out("fail"), "failed=1");
-            assert.isFalse(out("fail").indexOf("passed=1") !== -1, "the test after the failure did not pass");
+            assert.includes(out("fail"), "Run summary: total=3 passed=0 failed=1 skipped=2");
+            assert.equal(out("fail").indexOf("the later file ran"), -1, "the suite of another file is not run either");
         });
 
         it("fails the run on a failing hook, and only warns about one with --no-fail-on-hook", () => {
@@ -743,6 +786,17 @@ describe("tripwire cli, run from source", function () {
             assert.isFalse(warned.indexOf("after the run was over") !== -1, "this run's own, not the last one's");
         });
 
+        it("compiles a TypeScript preload with the project's tsconfig on the node target, whatever the test files are", () => {
+            assert.equal(run("typedPreload").exitCode, 0, err("typedPreload"));
+            assert.includes(out("typedPreload"), "typed setup loaded: 1");
+            assert.includes(out("typedPreload"), "Run summary: total=2 passed=2");
+
+            // JavaScript test files alone, which need no hook of their own
+            assert.equal(run("typedPreloadJs").exitCode, 0, err("typedPreloadJs"));
+            assert.includes(out("typedPreloadJs"), "typed setup loaded: 1");
+            assert.includes(out("typedPreloadJs"), "Run summary: total=1 passed=1");
+        });
+
         it("names the rejections a run left as a test file failed to load", () => {
             const warned = err("rejectionsLoadError");
 
@@ -838,6 +892,15 @@ describe("tripwire cli, run from source", function () {
             // The test file alone, which nothing changes, was all a first round that built nothing watched
             assert.isFalse(text.indexOf("Watching 1 file(s)") !== -1, "the files the error names are watched too: " + text);
             assert.equal(text.split("Run summary: total=1 passed=1").length - 1, 1, "a run once the helper was mended");
+            assert.equal(text.split("Watching ").length - 1, 2, text);
+        });
+
+        it("runs the browser target again through puppeteer once the tsconfig a strict scope check failed on is mended", () => {
+            const text = out("watchBrowserStrict");
+
+            assert.equal(text.split("Compile failed: Type-check scope: ").length - 1, 1, text);
+            // The first round's file list, which only a build dropped, failed the next round the same way
+            assert.equal(text.split("Run summary: total=1 passed=1").length - 1, 1, "a run once the tsconfig was mended: " + text);
             assert.equal(text.split("Watching ").length - 1, 2, text);
         });
 

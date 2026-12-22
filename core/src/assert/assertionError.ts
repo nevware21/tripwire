@@ -67,7 +67,7 @@ export interface AssertionError<T> extends TripwireError<T> {
  * The constructor for an `AssertionError`.
  * @template T - The type of the additional properties.
  */
-export interface AssertionErrorConstructor<T> extends TripwireErrorConstructor {
+export interface AssertionErrorConstructor<T> extends TripwireErrorConstructor<T> {
 
     /**
      * Creates a new `AssertionError` with the given message and properties.
@@ -101,7 +101,7 @@ export interface AssertionErrorConstructor<T> extends TripwireErrorConstructor {
      * @returns The new `AssertionError`.
      * @template T - The type of the additional properties.
      */
-    (message?: string, props?: T, stackStart?: Function | Function[]): AssertionError<T>;
+    <T>(message?: string, props?: T, stackStart?: Function | Function[]): AssertionError<T>;
 
     /**
      * Creates a new `AssertionError` with the given message and properties.
@@ -113,7 +113,7 @@ export interface AssertionErrorConstructor<T> extends TripwireErrorConstructor {
      * @returns The new `AssertionError`.
      * @template T - The type of the additional properties.
      */
-    (message?: string, innerEx?: Error, props?: T, stackStart?: Function | Function[]): AssertionError<T>;
+    <T>(message?: string, innerEx?: Error, props?: T, stackStart?: Function | Function[]): AssertionError<T>;
 
     /**
      * Gets the full stack trace of the error, this will show all of the internal calls

@@ -11,15 +11,14 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { assert } from "@nevware21/tripwire";
-import { applyGlobalRunnerConfig, createContextServer, createRunnerHost } from "../../../src/client/runnerHost";
+import { createContextServer, createRunnerHost } from "../../../src/client/runnerHost";
 import { _loadUxProvider } from "../../../src/client/loadUxProvider";
 import * as defaultUx from "../../../src/ux";
 import { _isUserError } from "../../../src/internal/userError";
 
 /**
- * What the browser and worker runtimes build around a run in the page: the runner host, the view of
- * the CLI's server the payload describes, and the run settings applied to tripwire's configuration.
- * Also how the CLI picks the browser UX it serves.
+ * What the browser and worker runtimes build around a run in the page: the runner host, and the view of
+ * the CLI's server the payload describes. Also how the CLI picks the browser UX it serves.
  */
 describe("client runner host", () => {
     describe("createContextServer", () => {
@@ -89,27 +88,6 @@ describe("client runner host", () => {
 
             assert.notEqual(copy, host);
             assert.equal(copy.serverMgr.server.url, "http://host/");
-        });
-    });
-
-    describe("applyGlobalRunnerConfig", () => {
-        it("applies the run's timeout, slow and retries settings, and puts the old values back", () => {
-            const config: any = { timeout: 2000, slow: 75, retries: 0, other: "kept" };
-            const restore = applyGlobalRunnerConfig({ assertConfig: config }, { timeout: 100, retries: 2, unrelated: true });
-
-            assert.deepEqual(config, { timeout: 100, slow: 75, retries: 2, other: "kept" });
-
-            restore();
-            assert.deepEqual(config, { timeout: 2000, slow: 75, retries: 0, other: "kept" });
-        });
-
-        it("does nothing without a configuration or settings", () => {
-            applyGlobalRunnerConfig(null, { timeout: 1 })();
-            applyGlobalRunnerConfig({}, { timeout: 1 })();
-
-            const config: any = { timeout: 3 };
-            applyGlobalRunnerConfig({ assertConfig: config }, null)();
-            assert.equal(config.timeout, 3);
         });
     });
 
