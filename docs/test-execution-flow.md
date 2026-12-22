@@ -533,7 +533,9 @@ only the per-test groups have a test result to attribute the failure to:
 
 Skips are not failures: a hook that calls `this.skip()` (or throws a `SkipError`) marks its
 tests skipped, and a listener that aborts a hook aborts rather than fails it. Neither is recorded
-as a hook failure.
+as a hook failure. When a `beforeEach` skips its test, the `afterEach` hooks of the suite that declares
+it, and of the suites around that one, still run; those of the suites nested within it do not, as
+their `beforeEach` hooks never ran.
 
 **A broken hook stops its own suite, not the run.** A `beforeAll` failure means that suite's setup
 did not complete, so its tests cannot run -- but the next suite has its own fixtures and is

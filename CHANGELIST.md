@@ -330,6 +330,10 @@
   equal, since an iterator has no properties of its own to tell it by:
   `assert.deepEqual([1, 2][Symbol.iterator](), [1, 3][Symbol.iterator]())` passed, and now fails.
   `notDeepEqual` and `expect(x).to.not.deep.equal(y)` change the other way.
+- **`deepEqual` compares the values of symbol keys, and the symbols themselves.** Only their descriptions
+  were compared, so `assert.deepEqual({ [key]: 1 }, { [key]: 2 })` passed, as did two objects whose keys
+  were different symbols of one description. Both now fail, as in Node and Chai. An object's own
+  `[Symbol.iterator]` is compared by the values it gives.
 - **A property with a getter is shown as `[Getter]` in a failure's message**, rather than by the value the
   getter gives, so a `URL` no longer shows its `href` there.
 - **The ES5 builds are ES5 again, and the iife and umd bundles run as the scripts they are.**
@@ -476,6 +480,44 @@
   has finished loading the test files; after a longer wait it is not run, with no error, where Mocha
   can still run a late `describe` if its run has not yet finished the root's suites. `describe`,
   `describe.only` and `describe.skip` return `void`.
+- **A test or hook that takes `done` and returns a promise is ended by `done`, as in Mocha.** It
+  ended as the promise settled, so `async function (done) { ... }` passed before a `done(error)`
+  still to come. The promise's rejection fails it, and a `done()` without an error fails it with
+  Mocha's `Resolution method is overspecified` error, unless it is called before the function
+  returns -- before an async one's first `await` -- when it has ended the test, whatever the promise
+  does next. A `done()` called again is listed beneath the summary as `done() called multiple
+  times`, after the test that called it, and fails the run; a throw after `done()`, in a function
+  that is not async, fails the test, where the `done()` used to pass it.
+- **`this` is shared by a suite's hooks and tests, as in Mocha.** What a `before` set on it was
+  `undefined` in the tests and in the `after`, and what a test set was gone by the next. A suite now has
+  one `this` for the whole run. A nested suite's inherits from it, so it sees what the suites around it
+  set, while what it sets stays its own; and a `beforeEach` or `afterEach` has the `this` of the suite
+  that declares it.
+- **The `afterEach` hooks run after a `beforeEach` that skips its test.** None did, so what the
+  `beforeEach` hooks before it had set up was never undone. Those of the suite whose hook skipped, and
+  of the suites around it, now run, as in Mocha.
+- **`--timeout`, `--slow` and `--retries` are defaults on the browser and worker targets too.** They
+  replaced what a suite had set with `this.timeout()`, `this.slow()` or `this.retries()`, so a suite
+  given 20 seconds of its own timed out after the run's 5; and in the browser they did not reach
+  `before` and `after` hooks, which kept the default of 2 seconds.
+- **A rebuild that fails in the background no longer ends the interactive runner.** With
+  `--browser-launch open` or `manual`, saving a type error under `--type-check` could stop the CLI, as
+  nothing caught the error of the rebuild the change had started. It is logged, and the runner goes on
+  watching for the change that mends it.
+- **A config file's `target` and `browserLaunch` are checked as `--target` and `--browser-launch`
+  are**, in any case: a `"Browser"` or `"jsdom"` target ran on node, and a `"Puppeteer"` launch
+  printed the page's address and waited for a browser to be opened by hand, which hung CI.
+  `browserLaunch` takes a style after it, as the flag does (`"open:slate"`).
+- **A TypeScript `--require` on the node target is compiled with the project's tsconfig**, as the
+  browser and worker compile theirs, and whether or not the test files are TypeScript. It loaded
+  before the TypeScript hook was registered, so Node 18 and 20 failed on its types, and a later
+  Node stripped them without the tsconfig, failing on an `enum` or a mapped path.
+- **A browser or worker test's relative import is found from its own folder alone.** The working
+  directory was searched too, before the module's own folder was searched for its `.ts` files, so
+  a test's `./index` was served the project root's `index.js` when there was one.
+- **The browser and worker `--watch` read the tsconfig again before each round's scope check.** The
+  file list an earlier round resolved was dropped only by a build, which a `--strict-type-check`
+  scope failure comes before, so every round after the tsconfig was mended failed the same way.
 - **A promise rejection nothing handles no longer ends a node run.** In Node's default mode the
   first one crashed the CLI, with Node's own stack, no summary and exit code 1. `@nevware21/ts-utils`
   and `@nevware21/ts-async` leave dozens on purpose, and both pass under Mocha. As in Mocha, the run
@@ -632,6 +674,11 @@
   abort reason. `TestStatus.Aborted` is now reserved for the test that was actually running when
   the abort happened, and that test's result keeps the error it failed with. It used to be replaced
   by a generic `AbortError` once the reporters had been shown the real one.
+- **`--bail` stops the whole run.** It stopped only the suite of the test that failed: the suites
+  beside it, and every other test file's, still ran, and passed or failed as usual. An abort --
+  `--bail`'s, any listener's `eListenerAction.Abort` or an `AbortError` -- now ends the run, and
+  every suite and test left behind is reported as skipped, with the abort's reason. The `afterAll`
+  hooks of the suites it was in still run, as in Mocha.
 - **The compile cache no longer confuses two files with identical text.** The entry key covered the
   source text and the compiler options but not the file's name, while the emitted output names the
   file it came from (the hook forces inline source maps). Two identical-text files -- an empty
@@ -675,6 +722,13 @@
   state leaking from one `run()` into the next (watch-mode reruns after an abort).
 
 ## Documentation
+
+- **The node-assert guide says how a string is read by `throws`, `rejects` and their negations**, in
+  [section 3.3](./docs/migration/migrating-from-node-assert.md#33-throws-and-rejects---a-string-is-a-message-to-match):
+  as in Chai, a string after the function or the error type is what the error's message must
+  contain, where Node.js takes it as the message to fail with, so a call written for Node.js can
+  fail in tripwire -- and a `doesNotThrow` or `doesNotReject` can pass for an error it should have
+  failed on. It gives the forms to use, with the message fourth.
 
 - **The TypeScript versions the runner compiles with**, in
   [`docs/test-runner.md`](./docs/test-runner.md#typescript-versions): the project's own `typescript`,

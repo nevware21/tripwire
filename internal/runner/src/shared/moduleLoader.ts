@@ -169,35 +169,39 @@ export function setTripwireGlobals(tripwire: any, target: any): void {
 }
 
 /**
- * Applies the `--slow`/`--timeout`/`--retries` run settings down the whole suite tree. Only
- * settings that were actually supplied are written, so a test's own `this.timeout(...)` is
- * left alone otherwise.
+ * Makes the `--slow`/`--timeout`/`--retries` run settings that were supplied the defaults of tripwire's
+ * own configuration, as the node target does: what every test and hook runs with, other than those whose
+ * suite, or who themselves, set their own. To be called before the runner is created, which takes a copy.
+ * @returns A function which puts the previous values back, for once the run is over.
  */
-export function applyTestSettings(suite: any, settings: any): void {
-    if (!suite) {
-        return;
+export function applyGlobalRunnerConfig(tripwire: any, settings: any): () => void {
+    const assertConfig = tripwire ? tripwire.assertConfig : null;
+    if (!assertConfig) {
+        return () => { /* noop */ };
     }
 
-    const tests = suite.tests || [];
-    for (let i = 0; i < tests.length; i++) {
-        if (settings.slow !== undefined) {
-            tests[i].slow = settings.slow;
-        }
-        if (settings.timeout !== undefined) {
-            tests[i].timeout = settings.timeout;
-        }
-        if (settings.retries !== undefined) {
-            tests[i].retries = settings.retries;
+    const trackedKeys = ["timeout", "slow", "retries"];
+    const previous: any = {};
+    const changed: string[] = [];
+
+    for (let i = 0; i < trackedKeys.length; i++) {
+        const key = trackedKeys[i];
+        const value = settings ? (settings as any)[key] : undefined;
+        if (value !== undefined) {
+            previous[key] = assertConfig[key];
+            assertConfig[key] = value;
+            changed.push(key);
         }
     }
 
-    const suites = suite.suites || [];
-    for (let s = 0; s < suites.length; s++) {
-        applyTestSettings(suites[s], settings);
-    }
+    return () => {
+        for (let i = 0; i < changed.length; i++) {
+            assertConfig[changed[i]] = previous[changed[i]];
+        }
+    };
 }
 
-export async function buildSuite(tripwire: any, req: (id: string) => any, payloadObj: any, settings: any): Promise<any> {
+export async function buildSuite(tripwire: any, req: (id: string) => any, payloadObj: any): Promise<any> {
     tripwire.resetSuite();
     const suite = tripwire.createSuite();
 
@@ -211,10 +215,6 @@ export async function buildSuite(tripwire: any, req: (id: string) => any, payloa
         // `await` goes to this suite's root, as it does there, while this is still the suite declared into
         return afterTimerTick();
     }));
-
-    if (settings.slow !== undefined || settings.timeout !== undefined || settings.retries !== undefined) {
-        applyTestSettings(suite, settings);
-    }
 
     return suite;
 }

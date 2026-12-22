@@ -115,12 +115,16 @@ export function _resolveBrowserDependency(spec: string, moduleId: string, cwd: s
 }
 
 function _resolveDependency(spec: string, moduleId: string, cwd: string): string {
+    // A path is found from the module's own folder alone. Node tries a relative one against every folder
+    // it is given, so with the project's as well it was tried there before the module's own folder was
+    // searched for the files below, and a test's "./index" was served the project's own index.js
+    const isPath = spec.indexOf(".") === 0 || spec.indexOf("/") === 0 || spec.indexOf("\\") === 0;
     try {
         return require.resolve(spec, {
-            paths: [path.dirname(moduleId), cwd]
+            paths: isPath ? [path.dirname(moduleId)] : [path.dirname(moduleId), cwd]
         });
     } catch (e) {
-        if (spec.indexOf(".") === 0 || spec.indexOf("/") === 0 || spec.indexOf("\\") === 0) {
+        if (isPath) {
             const basePath = path.resolve(path.dirname(moduleId), spec);
             const candidates = [
                 basePath,

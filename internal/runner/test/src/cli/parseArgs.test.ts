@@ -451,6 +451,29 @@ describe("CLI argument parsing", () => {
             assert.includes(parse(["spec.ts"], { browserStyle: "constructor" } as any).error, "Invalid browserStyle value in the config file: constructor (expected classic or slate)");
             assert.includes(parse(["spec.ts"], { browserStyle: "x\" onload=\"y" } as any).error, "Invalid browserStyle value in the config file");
         });
+
+        it("should check the config file's target and browserLaunch as it does the flags', rather than run the wrong way", () => {
+            // Read as the flags are, whatever their case
+            assert.equal(parse(["spec.ts"], { target: "Browser" } as any).target, "browser");
+            assert.equal(parse(["spec.ts"], { target: "worker" } as any).target, "worker");
+            assert.equal(parse(["spec.ts"], { browserLaunch: "Puppeteer" } as any).browserLaunch, "puppeteer");
+            assert.equal(parse(["spec.ts"]).browserLaunch, "puppeteer");
+
+            // A "jsdom" ran on node, and a mode it did not know waited for a browser opened by hand
+            assert.includes(parse(["spec.ts"], { target: "jsdom" } as any).error, "Invalid target value in the config file: jsdom (expected node, browser, or worker)");
+            assert.includes(parse(["spec.ts"], { browserLaunch: "chrome" } as any).error, "Invalid browserLaunch value in the config file: chrome (expected puppeteer, open, or manual)");
+
+            // A mode:style pair, as the flag takes, with an explicit browserStyle over its style
+            const paired = parse(["spec.ts"], { browserLaunch: "open:slate" } as any);
+            assert.equal(paired.browserLaunch, "open");
+            assert.equal(paired.browserStyle, "slate");
+            assert.equal(parse(["spec.ts"], { browserLaunch: "open:slate", browserStyle: "classic" } as any).browserStyle, "classic");
+            assert.includes(parse(["spec.ts"], { browserLaunch: "open:neon" } as any).error, "Invalid style in the config file's browserLaunch: neon (expected classic or slate)");
+
+            // The flags still win over the config file
+            assert.equal(parse(["spec.ts", "--target", "node"], { target: "browser" } as any).target, "node");
+            assert.equal(parse(["spec.ts", "--browser-launch", "manual"], { browserLaunch: "open" } as any).browserLaunch, "manual");
+        });
     });
 
     describe("--browser-theme and browserTheme", () => {

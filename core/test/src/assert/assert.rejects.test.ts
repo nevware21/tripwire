@@ -202,6 +202,17 @@ describe("assert.rejects / assert.doesNotReject", () => {
                 "should reject: expected [Promise:{}] to reject");
         });
 
+        it("of doesNotReject given a message the error does not contain is no failure, as the node-assert guide warns", async () => {
+            // Node's assert takes each string as the message to fail with, and fails both
+            await assert.doesNotReject(Promise.reject(new TypeError("Invalid input")), "should not reject");
+            await assert.doesNotReject(Promise.reject(new TypeError("Invalid input")), TypeError, "should not reject");
+
+            // The guide's form, with the message to fail with fourth
+            assert.equal(await wording(() => assert.doesNotReject(Promise.reject(new TypeError("Invalid input")), null, null, "should not reject")),
+                "should not reject: not expected [Promise:{}] to reject but it rejected with [TypeError:\"Invalid input\"]");
+            await assert.doesNotReject(Promise.resolve(1), null, null, "should not reject");
+        });
+
         it("uses a message given after the criteria, whichever way the promise settles", async () => {
             assert.equal(await wording(() => assert.rejects(boom, /zzz/, "custom message")), "custom message");
             assert.equal(await wording(() => assert.rejects(Promise.resolve(1), /zzz/, "custom message")), "custom message");
