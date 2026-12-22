@@ -17,8 +17,9 @@ import { createAssertionLabel } from "../../../shared/suiteNames";
 import { addAssertionValues, IAssertionValues } from "../../../shared/assertionValues";
 
 /**
- * Queues one assertion for drawing. `values` holds a failure's expected and actual values, as the
- * test frame or worker formatted them (see getAssertionValues); only the ones present are kept.
+ * Queues one assertion for drawing. `values` holds a failure's expected and actual values and what it
+ * was doing, as the test frame or worker wrote them (see addAssertionValues); only the ones present are
+ * kept.
  */
 export function addAssertion(testKey: any, passed: any, label: any, errorText: any, values?: IAssertionValues | null) {
     var entry: any = {
@@ -34,6 +35,10 @@ export function addAssertion(testKey: any, passed: any, label: any, errorText: a
 
     if (values && values.actual !== undefined) {
         entry.actual = values.actual;
+    }
+
+    if (values && values.detail) {
+        entry.detail = values.detail;
     }
 
     assertionDomQueue.push(entry);

@@ -50,8 +50,7 @@ createExprAdapter(["not", "deep", "own", "include"])
 Expressions can include function calls with arguments using parentheses. Arguments can be:
 
 1. **Indexed arguments** (`{0}`, `{1}`, ...) - Reference arguments passed to the adapter by position
-2. **Literal values** (`{text}`) - Any braced token that is not an integer is passed as the literal string
-3. **Named context arguments** (bare `name`) - Reference values from the scope context
+2. **Named context arguments** (`{name}`, or a bare `name`) - Reference values from the scope context
 
 ```ts
 // Call a function with arguments from the adapter call
@@ -60,7 +59,8 @@ createExprAdapter("include({0})")
 // Call with multiple arguments
 createExprAdapter("is.within({0},{1})")
 
-// Call with a named context value (scope.context.get("expected"))
+// Call with a named context value (scope.context.get("expected")), braced or bare
+createExprAdapter("equal({expected})")
 createExprAdapter("equal(expected)")
 ```
 
@@ -70,8 +70,8 @@ Arguments in function calls use specific syntax patterns:
 
 ### Indexed Arguments: `{0}`, `{1}`, `{2}`, ...
 
-A braced non-negative integer references an argument passed to the adapter by its zero-based
-index; `{0}` is the first argument:
+A braced whole number references an argument passed to the adapter by its zero-based index;
+`{0}` is the first argument:
 
 ```ts
 const adapter = createExprAdapter("is.above({0})");
@@ -79,24 +79,27 @@ const adapter = createExprAdapter("is.above({0})");
 // The {0} is replaced with the first argument (10)
 ```
 
-### Named Context Arguments: `name`
+### Named Context Arguments: `{name}` or `name`
 
-A bare, un-braced token is looked up in the scope context at evaluation time:
+Any other name, in braces or bare, is looked up in the scope context at evaluation time. The two
+forms are the same argument:
 
 ```ts
-const adapter = createExprAdapter("equal(expected)");
-// Retrieves scope.context.get("expected") as the argument
+const adapter = createExprAdapter("equal({expected})");
+// Retrieves scope.context.get("expected") as the argument, as "equal(expected)" does
 ```
 
-A named argument may not contain spaces.
+A named argument may not be empty or contain spaces. Only a whole number is a position: `{1st}`
+and `{-1}` are names.
 
-### Literal String Values: `{text}`
-
-Any braced argument that is not an integer is passed as the literal string between the braces:
+There is no literal form: pass a fixed value as a positional argument, from a function that calls
+the adapter with it.
 
 ```ts
-const adapter = createExprAdapter("is.typeOf({string})");
-// Passes the literal string "string" as the argument
+const isTyped = createExprAdapter("is.typeOf({0})");
+addAssertInstFunc("isString", function (this: IAssertScope) {
+    isTyped.call(this, "string");
+});
 ```
 
 ## Creating Custom Assertions

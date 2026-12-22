@@ -6,7 +6,7 @@
  * Licensed under the MIT license.
  */
 
-import { arrForEach, fnCall, ICachedValue, isFunction } from "@nevware21/ts-utils";
+import { arrForEach, arrIndexOf, arrSlice, fnCall, ICachedValue, isFunction } from "@nevware21/ts-utils";
 import { INotificationManager } from "../interfaces/INotificationManager";
 import { IListener } from "../interfaces/IListener";
 import { IListenerContext } from "../interfaces/IListenerContext";
@@ -67,7 +67,7 @@ export function createNotifyMgr(parent?: INotificationManager | null): INotifica
     function _mutableListeners(): IListener[] {
         if (_iterating > 0) {
             // Leave the array the active walk(s) hold untouched and continue with a copy
-            _listeners = _listeners.slice();
+            _listeners = arrSlice(_listeners);
         }
 
         return _listeners;
@@ -87,7 +87,7 @@ export function createNotifyMgr(parent?: INotificationManager | null): INotifica
     }
 
     function _removeListener(listener: IListener): void {
-        const idx = _listeners.indexOf(listener);
+        const idx = arrIndexOf(_listeners, listener);
         if (idx >= 0) {
             _mutableListeners().splice(idx, 1);
         }

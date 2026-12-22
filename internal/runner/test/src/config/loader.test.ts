@@ -230,6 +230,62 @@ describe("config loader", () => {
             }
         });
 
+        it("should parse a config file that starts with a comment, or a byte order mark", () => {
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tripwire-cfg-first-"));
+            try {
+                fs.mkdirSync(path.join(dir, "rc"));
+                fs.writeFileSync(path.join(dir, "tripwire.config.json"), "// the settings\n{ \"timeout\": 42 }\n", "utf8");
+                fs.writeFileSync(path.join(dir, "rc", ".tripwirerc"), "\uFEFF/* the settings */\r\n// and more\r\n{ \"slow\": 7 }\r\n", "utf8");
+
+                const found = new DefaultConfigLoader().load(path.join(dir, "rc")).filter((entry) => entry.filePath.indexOf(dir) === 0);
+                assert.deepEqual(found.map((entry) => entry.config), [ { timeout: 42 }, { slow: 7 } ]);
+            } finally {
+                fs.rmSync(dir, { recursive: true, force: true });
+            }
+        });
+
+        it("should keep what looks like a comment in a string", () => {
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tripwire-cfg-strings-"));
+            try {
+                const config = { spec: [ "test/**/*.test.ts", "more/*/x/*.ts" ], env: "http://localhost:8080/a", quoted: "a \" // b", slash: "ends with \\" };
+                const text = JSON.stringify(config, null, 4).replace("{\n", "{ // the options /* of\n") + " /* the end */ // of it";
+                fs.writeFileSync(path.join(dir, ".tripwirerc.json"), text, "utf8");
+
+                const found = new DefaultConfigLoader().load(dir).filter((entry) => entry.filePath.indexOf(dir) === 0);
+                assert.deepEqual(found[0].config, config as any);
+            } finally {
+                fs.rmSync(dir, { recursive: true, force: true });
+            }
+        });
+
+        it("should say what is wrong with a .json file that is not JSON, at its own place in the file", () => {
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tripwire-cfg-place-"));
+            try {
+                const filePath = path.join(dir, "tripwire.config.json");
+                fs.writeFileSync(filePath, "module.exports = {};\n", "utf8");
+                assert.throws(() => {
+                    new DefaultConfigLoader().load(dir);
+                }, "Failed to parse tripwire config file '" + filePath + "'");
+
+                const text = "{\n  /* a comment\n     of two lines */ \"timeout\": 42 oops\n}\n";
+                fs.writeFileSync(filePath, text, "utf8");
+                let message = "";
+                try {
+                    new DefaultConfigLoader().load(dir);
+                } catch (e: any) {
+                    message = e.message;
+                }
+
+                assert.includes(message, "Failed to parse tripwire config file '" + filePath + "'");
+                const position = /position (\d+)/.exec(message);
+                if (position) {
+                    assert.equal(text.substring(Number(position[1]), Number(position[1]) + 4), "oops", message);
+                }
+            } finally {
+                fs.rmSync(dir, { recursive: true, force: true });
+            }
+        });
+
         it("should throw a message naming the file when a config cannot be parsed", () => {
             const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tripwire-cfg-bad-"));
             try {

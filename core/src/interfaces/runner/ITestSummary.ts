@@ -7,6 +7,7 @@
  */
 
 import { IHookFailure } from "./IHookFailure";
+import { IUncaughtError } from "./IUncaughtError";
 
 /**
  * Defines the structure of the test summary object that is generated after running a suite of tests. This object contains
@@ -62,9 +63,17 @@ export interface ITestSummary {
      * Omitted entirely when no hook failed.
      *
      * Hook failures are tracked separately from the counts above because they belong to no
-     * single test -- see {@link IHookFailure} -- and the runner's `--fail-on-hook` option turns
-     * a non-empty list here into a failed run.
+     * single test -- see {@link IHookFailure} -- and a non-empty list here is a failed run, unless
+     * the CLI was given `--no-fail-on-hook`.
      * @since 0.2.0
      */
     hookFailures?: IHookFailure[];
+
+    /**
+     * Every error that nothing caught while no test or hook was running to fail with it, in the order the
+     * runner was told of them -- see {@link ITestRunner.uncaughtError}. Omitted entirely when there was none;
+     * a non-empty list here is a failed run.
+     * @since 0.2.0
+     */
+    uncaughtErrors?: IUncaughtError[];
 }

@@ -6,6 +6,8 @@
  * Licensed under the MIT license.
  */
 
+import { arrIndexOf } from "@nevware21/ts-utils";
+
 /**
  * @internal
  * Internal list of banned properties that cannot be used as operation names.
@@ -19,7 +21,7 @@ const _bannedProperties = ["length"];
  * @returns - True if the property is banned, otherwise false.
  */
 export function _isBannedProperty(name: string) {
-    return _bannedProperties.indexOf(name) !== -1;
+    return arrIndexOf(_bannedProperties, name) !== -1;
 }
 
 /**

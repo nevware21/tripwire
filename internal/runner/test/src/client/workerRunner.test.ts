@@ -70,6 +70,16 @@ describe("client worker runner", function () {
                     });
                 });
             }),
+            // What its loading leaves running throws before any test starts, as a browser reports it
+            "/test/leaky.js": () => scope.__tripwireDefine__("/test/leaky", (require: any) => {
+                const tw = require("/tripwire");
+                scope.onerror("Uncaught Error: left while loading", "/test/leaky.js", 2, 9, undefined);
+                tw.describe("leaky", () => {
+                    tw.it("passes", () => {
+                        tw.assert.equal(1, 1);
+                    });
+                });
+            }),
             "/src/extra.js": () => scope.__tripwireDefine__("/src/extra", (_require: any, module: any) => {
                 module.exports = "only loaded for coverage";
             }),
@@ -211,7 +221,7 @@ describe("client worker runner", function () {
     it("posts the error when the run cannot start", async () => {
         await post({ payload: payload({ tripwireModuleId: "/not-defined" }), autoFinish: true });
 
-        assert.includes(messages[messages.length - 1].error, "Module not found in registry: /not-defined");
+        assert.includes(messages[messages.length - 1].error, "Cannot find module '/not-defined'");
     });
 
     it("posts the module scripts that failed to load", async () => {
@@ -219,6 +229,31 @@ describe("client worker runner", function () {
 
         const error = messages[messages.length - 1].error;
         assert.includes(error, "Failed to load 2 worker module script(s): /broken.js (unexpected token), /gone.js (404 /gone.js)");
+    });
+
+    describe("an error nothing caught while no test was running", () => {
+        const leaky = { moduleUrls: { tripwire: "/tripwire.js", leaky: "/test/leaky.js" }, entryIds: [ "/test/leaky" ] };
+
+        function logged(): string[] {
+            return ofKind("log").filter((msg) => msg.level === "error" && msg.message.indexOf("nothing caught") !== -1).map((msg) => msg.message);
+        }
+
+        it("is logged for the interactive page, with where it was thrown, and is in the run's results", async () => {
+            await post({ payload: payload(leaky) });
+
+            // Not marked as uncaught as well, as the run's test runner marked it, which the line already says
+            assert.deepEqual(logged(), [ "An error was thrown that nothing caught, while no test was running: Error: left while loading\n    at /test/leaky.js:2:9" ]);
+            const summary = messages[messages.length - 1].summary;
+            assert.equal(summary.passed, 1);
+            assert.includes(summary.uncaughtErrors[0].message, "left while loading");
+        });
+
+        it("is left to the CLI, which reports its run's own, when the run finishes on its own", async () => {
+            await post({ payload: payload(leaky), autoFinish: true });
+
+            assert.deepEqual(logged(), []);
+            assert.includes(messages[messages.length - 1].summary.uncaughtErrors[0].message, "left while loading");
+        });
     });
 
     describe("discover", () => {
@@ -235,7 +270,7 @@ describe("client worker runner", function () {
             await post({ kind: "discover", payload: payload({ entryIds: [ "/not-defined" ] }) });
 
             const discovery = ofKind("discovery")[0];
-            assert.includes(discovery.error, "Module not found in registry: /not-defined");
+            assert.includes(discovery.error, "Cannot find module '/not-defined'");
             assert.isObject(discovery.discovery);
         });
     });

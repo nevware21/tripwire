@@ -10,8 +10,9 @@ import * as ts from "typescript";
 import { TraceMap, originalPositionFor } from "@jridgewell/trace-mapping";
 import { assert } from "@nevware21/tripwire";
 import { _buildBundledModuleAsset, _buildModuleAssetRegistry } from "../../../src/execute/moduleAssets";
+import { IServedModule } from "../../../src/execute/stackPositions";
 
-const DEFINE_ARGS = "function(require, module, exports, global, globalThis, window, self, process, __filename, __dirname) {\n";
+const DEFINE_ARGS = "function(require, module, exports, global, globalThis, window, self, __filename, __dirname) {\n";
 
 function compile(fileName: string, source: string, withMap: boolean): string {
     return ts.transpileModule(source, {
@@ -52,6 +53,16 @@ describe("execute moduleAssets", () => {
 
             assert.deepEqual(Object.keys(registry), [ "/src/a.js" ]);
             assert.equal(registry["/src/a.js"], "__tripwireDefine__(\"/src/a.js\", " + DEFINE_ARGS + "exports.a = 1;\n});\n");
+        });
+
+        it("says where each module is in what it serves", () => {
+            const served: IServedModule[] = [];
+            const modules: Record<string, string> = { "/proj/src/a.ts": "exports.a = 1;\nexports.b = 2;", "/proj/src/unserved.ts": "exports.x = 1;" };
+
+            const text = _buildModuleAssetRegistry(modules, urls, served)["/src/a.js"];
+
+            assert.deepEqual(served, [ { moduleId: "/proj/src/a.ts", url: "/src/a.js", firstLine: 2, lines: 2, code: modules["/proj/src/a.ts"] } ]);
+            assert.equal(lineOf(text, "exports.a"), 2);
         });
 
         it("skips modules that have no url", () => {
@@ -101,6 +112,24 @@ describe("execute moduleAssets", () => {
             assert.equal(bundle.code,
                 "__tripwireDefine__(\"/src/a.js\", " + DEFINE_ARGS + "exports.a = require(\"/src/b.js\");\n});\n" +
                 "__tripwireDefine__(\"/src/b.js\", " + DEFINE_ARGS + "exports.b = 2;\n});\n");
+        });
+
+        it("says where each module is in the bundle", () => {
+            const served: IServedModule[] = [];
+            const a = compile("/proj/src/a.ts", "export const a: number = 1;\n", true);
+
+            const bundle = _buildBundledModuleAsset({ "/proj/src/a.ts": a, "/proj/src/b.ts": "exports.b = 2;\n" }, urls, "/__tripwire__/bundle.js", served);
+
+            assert.deepEqual(served.map((module) => [ module.moduleId, module.url ]), [ [ "/proj/src/a.ts", "/__tripwire__/bundle.js" ], [ "/proj/src/b.ts", "/__tripwire__/bundle.js" ] ]);
+            assert.equal(served[0].code, a, "as it was compiled, with the map it came with");
+            assert.equal(lineOf(bundle.code, "exports.b = 2;"), served[1].firstLine);
+            assert.isTrue(served[0].firstLine + served[0].lines <= served[1].firstLine, "no line is in both");
+        });
+
+        it("leaves a string that names a source map in the code", () => {
+            const code = "exports.text = \"//# sourceMappingURL=a.js.map\";";
+
+            assert.includes(_buildBundledModuleAsset({ "/proj/src/a.ts": code }, urls, "/__tripwire__/bundle.js").code, code + "\n});");
         });
 
         it("merges the modules' maps into one, mapping each module back to its own source", () => {

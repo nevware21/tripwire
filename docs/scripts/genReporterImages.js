@@ -105,6 +105,7 @@ const PAD_Y = 14;
 
 /** Lines the CLI prints around a reporter's own output, which would only be noise in a sample. */
 const CHROME = [
+    /^Compile cache:/,
     /^Matched \d+ file\(s\)$/,
     /^Run summary:/,
     /^Total elapsed:/,
