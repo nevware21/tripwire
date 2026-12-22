@@ -10,7 +10,7 @@ import { ICompileHookOptions, ICompileProvider } from "@nevware21/tripwire";
 import { isFunction } from "@nevware21/ts-utils";
 import { _loadModule } from "../internal/loadModule";
 import { getCompileProvider as _getDefaultCompileProvider } from "../compile/provider";
-import { getCompileCacheStatus, getProjectFileNames, ICompileCacheStatus, invalidateTypeScriptProgramCache, setGraphTypeCheck } from "../compile/tsCompile";
+import { getCompileCacheStatus, getProjectFileNames, ICompileCacheStatus, invalidateProjectFileNames, invalidateTypeScriptProgramCache, setGraphTypeCheck } from "../compile/tsCompile";
 import { _userError } from "../internal/userError";
 
 /**
@@ -57,6 +57,15 @@ export function _registerTypeScriptHook(projectPath: string, cwd: string, checkD
  */
 export function _getCompileCacheStatus(): ICompileCacheStatus {
     return getCompileCacheStatus();
+}
+
+/**
+ * Has the next {@link _getProjectFileNames} read each tsconfig again, rather than give the file list
+ * an earlier round resolved: for a check that comes before the build that would otherwise drop it.
+ * @internal
+ */
+export function _invalidateProjectFileNames(): void {
+    invalidateProjectFileNames();
 }
 
 export function _getProjectFileNames(projectPath: string, cwd: string): string[] | null {

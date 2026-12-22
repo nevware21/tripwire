@@ -6,7 +6,7 @@
  * Licensed under the MIT license.
  */
 
-import { arrForEach, arrIndexOf, arrMap, asString, getKnownSymbol, isDate, isFunction, isNumber, isObject, isPlainObject, isPrimitive, isSymbol, iterForOf, mathMax, objCreate, objGetOwnPropertyDescriptor, objGetOwnPropertySymbols, objIs, objToString, strLower, strSlice, WellKnownSymbols } from "@nevware21/ts-utils";
+import { arrAppend, arrEvery, arrFilter, arrForEach, arrIndexOf, asString, getKnownSymbol, isDate, isFunction, isNumber, isObject, isPlainObject, isPrimitive, iterForOf, mathMax, objCreate, objGetOwnPropertyDescriptor, objGetOwnPropertySymbols, objIs, objToString, strLower, strSlice, WellKnownSymbols } from "@nevware21/ts-utils";
 import { IAssertScope } from "../interface/IAssertScope";
 import { MsgSource } from "../../types/MsgSource";
 import { _formatValue } from "../../internal/_formatValue";
@@ -169,6 +169,15 @@ interface IMatchMap {
 interface IMatchResult {
     exp: any;
     res?: boolean;
+}
+
+/**
+ * An object's keys, with its symbols apart: a symbol is a key itself, whatever its description, and has no
+ * order to sort by.
+ */
+interface IObjKeys {
+    names: string[];
+    syms: symbol[];
 }
 
 interface IEqualOptions {
@@ -383,29 +392,28 @@ function _matchKeys<T>(theKeys: T[]): (value: any, expected: any, options: IEqua
     };
 }
 
-function _getObjKeys(value: any): Array<string | number | symbol> {
-    let keys: Array<string | number | symbol> = [];
+function _getObjKeys(value: any): IObjKeys {
+    let names: string[] = [];
+    let syms: symbol[] = [];
     let seenKeys: any = objCreate(null);  // Hash map for O(1) lookups
-    let seenSymbols: any[] = [];  // Array for symbols (typically very few)
 
     for (let key in value) {
         if (!seenKeys[key]) {
             seenKeys[key] = true;
-            keys.push(key);
+            names.push(key);
         }
     }
 
     arrForEach(objGetOwnPropertySymbols(value), (sym) => {
         if (objGetOwnPropertyDescriptor(value, sym).enumerable) {
-            // Linear search for symbols (typically very few, so acceptable)
-            if (arrIndexOf(seenSymbols, sym) === -1) {
-                seenSymbols.push(sym);
-                keys.push(sym);
-            }
+            syms.push(sym);
         }
     });
 
-    return keys;
+    return {
+        names: names,
+        syms: syms
+    };
 }
 
 function _iterEquals(value: any, expected: any, options: IEqualOptions): boolean {
@@ -498,15 +506,33 @@ function _objEquals(value: any, expected: any, options: IEqualOptions): boolean 
     let valueKeys = _getObjKeys(value);
     let expectedKeys = _getObjKeys(expected);
 
-    if (valueKeys.length !== expectedKeys.length) {
+    if (valueKeys.names.length !== expectedKeys.names.length || valueKeys.syms.length !== expectedKeys.syms.length) {
         return false;
     }
 
-    if (valueKeys.length > 0) {
-        let theKeys = _sort(_mapKeys(valueKeys), options);
+    let theKeys: Array<string | symbol> = _sort(valueKeys.names, options);
+    if (theKeys.length > 0 || valueKeys.syms.length > 0) {
         // Check for key equality
-        if (_iterEquals(theKeys, _sort(_mapKeys(expectedKeys), options), options) === false) {
+        if (_iterEquals(theKeys, _sort(expectedKeys.names, options), options) === false) {
             return false;
+        }
+
+        if (valueKeys.syms.length > 0) {
+            // Linear search for symbols (typically very few, so acceptable)
+            if (!arrEvery(valueKeys.syms, (sym) => arrIndexOf(expectedKeys.syms, sym) !== -1)) {
+                return false;
+            }
+
+            // Two objects seldom share the function of an iterator of their own, so as any other iterable they
+            // are compared by the values it gives
+            if (arrIndexOf(valueKeys.syms, _symIterator) !== -1 && isFunction(value[_symIterator]) && isFunction(expected[_symIterator])) {
+                theKeys = arrAppend(theKeys, arrFilter(valueKeys.syms, (sym) => sym !== _symIterator));
+
+                return _matchKeys(theKeys)(value, expected, options) &&
+                    _isVisiting(value, options, () => _iterEquals(_getIteratorValues(value), _getIteratorValues(expected), options));
+            }
+
+            theKeys = arrAppend(theKeys, valueKeys.syms);
         }
 
         return _matchKeys(theKeys)(value, expected, options);
@@ -520,7 +546,7 @@ function _objEquals(value: any, expected: any, options: IEqualOptions): boolean 
     }
 
     // If there are no keys or entries, then the objects are equal
-    if (valueKeys.length === 0 && valueEntries.length === 0 && valueEntries.length === 0 && expectedEntries.length === 0) {
+    if (valueEntries.length === 0 && expectedEntries.length === 0) {
         return true;
     }
 
@@ -554,16 +580,6 @@ function _deepEquals<T>(value: T, expected: T, options: IEqualOptions): boolean 
         }
 
         return _objEquals(value, expected, options);
-    });
-}
-
-function _mapKeys(values: Array<string | number | symbol>): Array<string|number> {
-    return arrMap(values, (key) => {
-        if (isSymbol(key)) {
-            return key.toString();
-        }
-
-        return key;
     });
 }
 

@@ -100,7 +100,7 @@ export interface AssertionFailureConstructor<T> extends AssertionErrorConstructo
      * }
      * ```
      */
-    (message?: string, props?: T, stackStart?: Function | Function[]): AssertionFailure<T>;
+    <T>(message?: string, props?: T, stackStart?: Function | Function[]): AssertionFailure<T>;
 
 
     /**
@@ -122,7 +122,7 @@ export interface AssertionFailureConstructor<T> extends AssertionErrorConstructo
      * }
      * ```
      */
-    (message?: string, innerEx?: Error, props?: T, stackStart?: Function | Function[]): AssertionFailure<T>;
+    <T>(message?: string, innerEx?: Error, props?: T, stackStart?: Function | Function[]): AssertionFailure<T>;
 }
 
 /**

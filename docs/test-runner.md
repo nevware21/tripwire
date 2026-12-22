@@ -575,9 +575,9 @@ Only exact directory names count, so a `build-es5/` or `dist-esm/` is never skip
 
 | Flag | Description |
 |---|---|
-| `--slow <ms>`, `-s` | Duration threshold above which a passing test is flagged "slow" in reporter output. |
-| `--timeout <ms>`, `-t` | Per-test/hook timeout. `0` disables it. |
-| `--retries <count>` | Retry count for failing tests. |
+| `--slow <ms>`, `-s` | Duration threshold above which a passing test is flagged "slow" in reporter output. A suite or test that sets its own with `this.slow()` keeps it. |
+| `--timeout <ms>`, `-t` | Per-test/hook timeout. `0` disables it. A suite, test or hook that sets its own with `this.timeout()` keeps it. |
+| `--retries <count>` | Retry count for failing tests. A suite or test that sets its own with `this.retries()` keeps it. |
 | `--bail`, `-b` | Stop the run after the first test failure. |
 | `--fail-on-hook` / `--no-fail-on-hook` | Whether a lifecycle hook (`before`/`beforeEach`/`afterEach`/`after`) that fails or times out fails the run, even if every test itself passed: each failing hook is reported and the process exits non-zero. Default: on. With `--no-fail-on-hook` a failing hook is only summarized as a warning line. See [Hook failures](#hook-failures). |
 | `--trace` | Print each test and assertion as it executes (verbose). |
@@ -822,8 +822,8 @@ All fields are optional; every default matches the CLI defaults documented above
 
 | Field | Type | Notes |
 |---|---|---|
-| `target` | `"node" \| "browser" \| "worker"` | Default runtime target. |
-| `browserLaunch` | `"puppeteer" \| "open" \| "manual"` | Default browser launch mode. |
+| `target` | `"node" \| "browser" \| "worker"` | Default runtime target, in any case. Any other value fails the run, as `--target` does: `"jsdom"` is not one (see the Jest guide). |
+| `browserLaunch` | `"puppeteer" \| "open" \| "manual"` | Default browser launch mode, in any case, and with a style after it as `--browser-launch` takes one (`"open:slate"`), which `browserStyle` overrides. Any other value fails the run. |
 | `browserStyle` | `"classic" \| "slate"` | Default browser UI style, in any case. Left unset (`undefined`, `null` or `""`), a farther config file's -- or `classic` -- holds; any other value fails the run, naming the config file it is in. |
 | `browserTheme` | `string \| string[] \| IBrowserUiTheme` | How the interactive page opens, in the words `--browser-theme` takes: `"dim,colorblind,125%"` or `["dim", "colorblind", "125%"]`, or from a JavaScript config `{ scheme: "dim", vision: "colorblind", zoom: 125 }`. A nearer config file replaces only the parts it names, and one that leaves it unset (`undefined`, `null` or `""`) keeps the farther one's. An entry of a list left unset is no value. An unknown word, a zoom outside 50% to 300%, two different words for the same part, a part or list entry that is not a string (a zoom may be a number), or an object that is not a plain one, is an error, naming the config file it is in. |
 | `browserArgs` | `string \| string[]` | Flags to start Chrome with for a `puppeteer` launch, after the runner's own: `["--lang=de"]`. CLI `--browser-arg` flags are appended. |

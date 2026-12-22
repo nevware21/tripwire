@@ -10,7 +10,7 @@ import * as tripwire from "@nevware21/tripwire";
 import { assert } from "@nevware21/tripwire";
 import { objGetPrototypeOf, objHasOwnProperty } from "@nevware21/ts-utils";
 import {
-    applyTestSettings, buildSuite, createRequire, getBrowserLoaderContext, ILoaderContext, installDefineRegistry, installProcessShim, setTripwireGlobals
+    applyGlobalRunnerConfig, buildSuite, createRequire, getBrowserLoaderContext, ILoaderContext, installDefineRegistry, installProcessShim, setTripwireGlobals
 } from "../../../src/shared/moduleLoader";
 
 /**
@@ -275,40 +275,29 @@ describe("shared module loader", () => {
         });
     });
 
-    describe("applyTestSettings", () => {
-        it("applies the given settings to every test in the tree and leaves the others alone", () => {
-            const suite = tripwire.createSuite();
-            tripwire.useSuite(suite, () => {
-                tripwire.describe("outer", () => {
-                    tripwire.it("a", () => {});
-                    tripwire.describe("inner", () => {
-                        tripwire.it("b", () => {});
-                    });
-                });
-            });
+    describe("applyGlobalRunnerConfig", () => {
+        it("applies the run's timeout, slow and retries settings, and puts the old values back", () => {
+            const config: any = { timeout: 2000, slow: 75, retries: 0, other: "kept" };
+            const restore = applyGlobalRunnerConfig({ assertConfig: config }, { timeout: 100, retries: 2, unrelated: true });
 
-            applyTestSettings(suite, { timeout: 123, retries: 2 });
+            assert.deepEqual(config, { timeout: 100, slow: 75, retries: 2, other: "kept" });
 
-            const a = suite.suites[0].tests[0];
-            const b = suite.suites[0].suites[0].tests[0];
-            assert.equal(a.timeout, 123);
-            assert.equal(b.timeout, 123);
-            assert.equal(a.retries, 2);
-            assert.isUndefined(a.slow, "an unset setting is not applied");
-
-            applyTestSettings(suite, { slow: 5 });
-            assert.equal(b.slow, 5);
-            assert.equal(b.timeout, 123, "earlier settings survive");
+            restore();
+            assert.deepEqual(config, { timeout: 2000, slow: 75, retries: 0, other: "kept" });
         });
 
-        it("tolerates a missing suite and nodes without test or suite arrays", () => {
-            applyTestSettings(null, { timeout: 1 });
-            applyTestSettings({}, { timeout: 1 });
+        it("does nothing without a configuration or settings", () => {
+            applyGlobalRunnerConfig(null, { timeout: 1 })();
+            applyGlobalRunnerConfig({}, { timeout: 1 })();
+
+            const config: any = { timeout: 3 };
+            applyGlobalRunnerConfig({ assertConfig: config }, null)();
+            assert.equal(config.timeout, 3);
         });
     });
 
     describe("buildSuite", () => {
-        it("loads the entry modules into a fresh suite and applies the settings", async () => {
+        it("loads the entry modules into a fresh suite", async () => {
             const factories: Record<string, Function> = {
                 "test/one.test.js": function () {
                     tripwire.describe("one", () => {
@@ -323,12 +312,12 @@ describe("shared module loader", () => {
             };
             const req = createRequire(factories, ctx);
 
-            const suite = await buildSuite(tripwire, req, { entryIds: ["test/one.test.js", "test/two.test.js"] }, { timeout: 250 });
+            const suite = await buildSuite(tripwire, req, { entryIds: ["test/one.test.js", "test/two.test.js"] });
 
             assert.equal(suite.suites.length, 2);
             assert.equal(suite.suites[0].description, "one");
             assert.equal(suite.suites[1].description, "two");
-            assert.equal(suite.suites[1].tests[0].timeout, 250);
+            assert.equal(suite.suites[1].tests[0].description, "also passes");
         });
 
         it("closes an async describe as its callback returns, and keeps what it declares after an await in the suite's root, as Mocha does", async () => {
@@ -345,15 +334,15 @@ describe("shared module loader", () => {
                 }
             };
 
-            const suite = await buildSuite(tripwire, createRequire(factories, ctx), { entryIds: ["test/async.test.js"] }, {});
+            const suite = await buildSuite(tripwire, createRequire(factories, ctx), { entryIds: ["test/async.test.js"] });
 
             assert.deepEqual(suite.suites.map((child: any) => child.description), ["async", "next"]);
             assert.deepEqual(suite.suites[0].tests.map((test: any) => test.description), ["before the await"]);
             assert.deepEqual(suite.tests.map((test: any) => test.description), ["after the await"], "built into this suite: the loading waits for it");
         });
 
-        it("builds an empty suite for a payload without entries and skips the settings pass", async () => {
-            const suite = await buildSuite(tripwire, createRequire({}, ctx), {}, {});
+        it("builds an empty suite for a payload without entries", async () => {
+            const suite = await buildSuite(tripwire, createRequire({}, ctx), {});
 
             assert.equal(suite.suites.length, 0);
             assert.equal(suite.tests.length, 0);
