@@ -99,8 +99,10 @@ export interface ITestRunContext {
 }
 
 /**
- * The settings of the test, with its beforeEach and afterEach hooks, or of the suite's beforeAll or afterAll
- * hooks, that is running: each function returns the setting, after changing it to the value it is given.
+ * The settings of the test or hook that is running: each function returns the setting, after changing it to the
+ * value it is given. The timeout and the slow threshold are its own, and start as those of the test, or for a
+ * beforeAll or afterAll hook, of the suite. The retries are those of the attempt at the test, with its beforeEach
+ * and afterEach hooks.
  * @since 0.2.0
  * @internal
  */

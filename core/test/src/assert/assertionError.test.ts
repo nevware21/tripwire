@@ -23,6 +23,29 @@ describe("AssertionError", () => {
         assert.ok(error instanceof AssertionError);
     });
 
+    it("should give an error an instanceof narrows its actual and expected values, as in 0.1.8", () => {
+        // Compiled as much as run: the type-check fails when what it narrows to has neither
+        function valuesOf(e: unknown): any[] {
+            if (e instanceof AssertionFatal) {
+                return [ "fatal", e.actual, e.expected, e.showDiff ];
+            }
+
+            if (e instanceof AssertionFailure) {
+                return [ "failure", e.actual, e.expected, e.operator ];
+            }
+
+            if (e instanceof AssertionError) {
+                return [ "error", e.actual, e.expected, e.props.other ];
+            }
+
+            return [];
+        }
+
+        assert.deepEqual(valuesOf(new AssertionFatal("one", { actual: 1, expected: 2, showDiff: true })), [ "fatal", 1, 2, true ]);
+        assert.deepEqual(valuesOf(new AssertionFailure("two", { actual: 3, expected: 4, operator: "same" })), [ "failure", 3, 4, "same" ]);
+        assert.deepEqual(valuesOf(new AssertionError("three", { actual: 5, expected: 6, other: "x" })), [ "error", 5, 6, "x" ]);
+    });
+
     it("should create an AssertionError with message and innerException", () => {
         let cause = new Error("Original error");
         let error = new AssertionError("Test error", cause);

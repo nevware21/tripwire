@@ -54,6 +54,12 @@ export interface IServerContext {
     logMsg: (msg: any) => void;
 
     /**
+     * Prints what the runner's page logs, which is the tests' own output and the reporter's, rather than the
+     * server's. Defaults to {@link logMsg}.
+     */
+    logPage?: (msg: any) => void;
+
+    /**
      * Gets the API handler for the specified API URL.
      * @param apiUrl The URL of the API.
      * @returns The API handler for the specified URL, or undefined if not found.

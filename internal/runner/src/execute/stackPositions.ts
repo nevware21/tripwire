@@ -281,15 +281,11 @@ export interface IServedModule {
 // The place any browser's frame ends with: the URL, the line and the column
 const _rServedPlace = /https?:\/\/[^\s'"<>]+?:(\d+):(\d+)/g;
 
-// The module a require() is for, which is served with the file's whole path in place of what was written
-const _rRequired = /require\s*\(\s*["'][^"']*["']\s*\)/g;
-
 /**
- * Whether what a file compiles to now is what the page was served, whatever each names the modules it
- * requires.
+ * Whether what a file compiles to now is what the page was served.
  */
 export function _isSameCode(compiled: string, served: string): boolean {
-    return strTrimEnd(compiled.replace(_rRequired, "require()")) === strTrimEnd(served.replace(_rRequired, "require()"));
+    return strTrimEnd(compiled) === strTrimEnd(served);
 }
 
 /**

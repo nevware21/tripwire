@@ -38,9 +38,10 @@ describe("shared module loader", () => {
             assert.equal(installDefineRegistry(scope), registry, "a second install reuses the registry");
             assert.equal(scope.__tripwireDefine__, define, "and the define function");
 
-            const factory = () => {};
-            scope.__tripwireDefine__("a", factory);
+            const factory: any = () => {};
+            scope.__tripwireDefine__("a", factory, { "./b": "/src/b.js" });
             assert.equal(registry["a"], factory);
+            assert.deepEqual(factory.requires, { "./b": "/src/b.js" }, "with what the modules it requires are registered as");
         });
 
         it("keeps a module whose id is __proto__ as an entry, in a registry with no prototype", () => {
@@ -103,6 +104,34 @@ describe("shared module loader", () => {
 
             assert.equal(result.fromA, "A");
             assert.equal(result.dirname, "/");
+        });
+
+        it("resolves the names each module has the others by, which are its own", () => {
+            const scope: any = {};
+            const factories = installDefineRegistry(scope);
+            scope.__tripwireDefine__("/test/a.js", (require: any, _module: any, exports: any) => {
+                exports.near = require("./b").name;
+                exports.far = require("../src/a").far;
+                exports.byId = require("/test/b.js").name;
+            }, { "./b": "/test/b.js", "../src/a": "/src/a.js" });
+            scope.__tripwireDefine__("/src/a.js", (require: any, _module: any, exports: any) => {
+                exports.far = require("./b").name;
+            }, { "./b": "/src/b.js" });
+            scope.__tripwireDefine__("/test/b.js", (_require: any, _module: any, exports: any) => {
+                exports.name = "test/b";
+            });
+            scope.__tripwireDefine__("/src/b.js", (_require: any, _module: any, exports: any) => {
+                exports.name = "src/b";
+            });
+
+            assert.deepEqual(createRequire(factories, ctx)("/test/a.js"), { near: "test/b", far: "src/b", byId: "test/b" });
+        });
+
+        it("has no module for a name that only an object's prototype has", () => {
+            const factory: any = (require: any) => require("constructor");
+            factory.requires = { "./b": "/src/b.js" };
+
+            assert.throws(() => createRequire({ "/src/a.js": factory }, ctx)("/src/a.js"), "Cannot find module 'constructor' (required by /src/a.js)");
         });
 
         it("throws for an id that was never defined", () => {

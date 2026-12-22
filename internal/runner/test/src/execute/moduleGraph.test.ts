@@ -13,11 +13,15 @@ import * as path from "path";
 import { replaceAnsi } from "@nevware21/chromacon";
 import { assert } from "@nevware21/tripwire";
 import { _createBrowserWorkerModuleGraph } from "../../../src/execute/execute";
+import { _isUserError } from "../../../src/internal/userError";
 
 const TS_CONFIG = {
     compilerOptions: { target: "es2018", module: "commonjs", esModuleInterop: true, skipLibCheck: true, types: [] as string[], lib: [ "es2018" ] },
     include: [ "src/**/*.ts", "test/**/*.ts" ]
 };
+
+// Its syntax error is on line 3
+const BROKEN = "export const broken = [\n    1,\n    2;\n";
 
 function id(file: string): string {
     return path.resolve(file).split(path.sep).join("/");
@@ -31,7 +35,7 @@ function decodeInlineMap(source: string): any {
 
 /**
  * Building the module graph the browser and worker targets run: every module reachable from the test
- * entries, compiled, with each require pointed at the module's id, and the url each one is served at.
+ * entries, compiled, with the id of each module it requires, and the url each one is served at.
  *
  * The fixture project is named @nevware21/tripwire, the way core's own suite is, so its own small
  * src/index.ts stands in for the tripwire runtime the graph always includes.
@@ -57,11 +61,11 @@ describe("execute module graph", function () {
         return _createBrowserWorkerModuleGraph(entries.map((name) => path.join(project, name)), project, parsed || {});
     }
 
-    /** The module a test file is given, as its text, with nothing said of what it requires. */
-    function moduleFor(name: string, text: string): string {
+    /** The modules a test file requires, by the names it has them by, for its text with nothing said of them. */
+    function requiresFor(name: string, text: string): Record<string, string> {
         write(project, name, "declare const require: any;\n" + text);
 
-        return graphFor([ name ]).modules[id(path.join(project, name))];
+        return graphFor([ name ]).requires[id(path.join(project, name))];
     }
 
     /** What loading a module of its own, such as a stand-in, does. */
@@ -81,6 +85,7 @@ describe("execute module graph", function () {
         write(project, "src/index.ts", "import { EOL } from \"os\";\nexport const eol: string = EOL;\nexport function describe(name: string, fn: () => void): void {\n    fn();\n}\n");
         write(project, "src/helper.ts", "import { red } from \"@nevware21/chromacon\";\nexport function warn(text: string): string {\n    return red(text);\n}\n");
         write(project, "src/unused.ts", "export const unused = 1;\n");
+        write(project, "broken/unused.ts", BROKEN);
         write(project, "src/data.json", "{ \"answer\": 42 }");
         write(project, "test/a.test.ts", [
             "import { describe } from \"@nevware21/tripwire\";",
@@ -141,25 +146,29 @@ describe("execute module graph", function () {
             assert.deepEqual(graph.coverageOnlyIds, []);
         });
 
-        it("compiles each TypeScript module and points its requires at the module ids", () => {
-            const entry = graph.modules[id(path.join(project, "test/a.test.ts"))];
+        it("compiles each TypeScript module, and says which module each it requires is", () => {
+            const entryId = id(path.join(project, "test/a.test.ts"));
+            const entry = graph.modules[entryId];
 
-            assert.includes(entry, "require(\"" + graph.tripwireModuleId + "\")");
-            assert.includes(entry, "require(\"" + id(path.join(project, "src/helper.ts")) + "\")");
-            assert.includes(entry, "require(\"" + id(path.join(project, "src/data.json")) + "\")");
-            assert.includes(entry, "require(\"" + id(path.join(project, "node_modules/vendor-pkg/index.js")) + "\")");
+            assert.deepEqual(graph.requires[entryId], {
+                "@nevware21/tripwire": graph.tripwireModuleId,
+                "../src/helper": id(path.join(project, "src/helper.ts")),
+                "../src/data.json": id(path.join(project, "src/data.json")),
+                "vendor-pkg": id(path.join(project, "node_modules/vendor-pkg/index.js")),
+                "modpkg": id(path.join(project, "node_modules/modpkg/build/es5/mod/thing.js"))
+            });
+            assert.includes(entry, "require(\"../src/helper\")", "its own text is as it was compiled");
             assert.isFalse(entry.indexOf("sourceMappingURL=data:") !== -1, "no source map unless asked for");
         });
 
         it("gives the os module a browser shim and chromacon its browser build", () => {
-            const runtime = graph.modules[graph.tripwireModuleId];
-            const helper = graph.modules[id(path.join(project, "src/helper.ts"))];
+            const helper = graph.requires[id(path.join(project, "src/helper.ts"))];
             const chromaconId = Object.keys(graph.modules).filter((moduleId) => /\/chromacon\.js$/.test(moduleId))[0];
 
-            assert.includes(runtime, "require(\"/__tripwire__/browser/os-shim.js\")");
+            assert.deepEqual(graph.requires[graph.tripwireModuleId], { os: "/__tripwire__/browser/os-shim.js" });
             assert.includes(graph.modules["/__tripwire__/browser/os-shim.js"], "EOL: '\\n'");
             assert.isString(chromaconId, "the browser build of chromacon is in the graph");
-            assert.includes(helper, "require(\"" + chromaconId + "\")");
+            assert.deepEqual(helper, { "@nevware21/chromacon": chromaconId });
             assert.equal(graph.moduleUrls[chromaconId].indexOf("/node_modules/@nevware21/chromacon/"), 0);
         });
 
@@ -212,6 +221,115 @@ describe("execute module graph", function () {
         });
     });
 
+    describe("a file with a syntax error", () => {
+        it("stops a run whose tests need it, naming the file and the line", () => {
+            const broken = write(project, "test/broken.ts", BROKEN);
+            write(project, "test/needsBroken.test.ts", "import { broken } from \"./broken\";\nexport const seen = broken;\n");
+
+            let error: any;
+            try {
+                graphFor([ "test/needsBroken.test.ts" ]);
+            } catch (e) {
+                error = e;
+            }
+
+            assert.isTrue(_isUserError(error), "" + error);
+            assert.includes(error.message, "Failed to load '" + broken + "'\n" + broken + ":3:6\n    2;\n     ^\n\nSyntaxError: ");
+        });
+
+        it("is left out of the coverage, and named, when none of the tests needs it", () => {
+            const orgWarn = console.warn;
+            const warned: string[] = [];
+            const broken = path.join(project, "broken/unused.ts");
+            console.warn = (...args: any[]) => {
+                warned.push(replaceAnsi(args.join(" "), ""));
+            };
+
+            let graph: ReturnType<typeof graphFor>;
+            try {
+                graph = graphFor([ "test/a.test.ts" ], { coverage: true, coverageSrc: [ "src/**/*.ts", "broken/**/*.ts" ] });
+            } finally {
+                console.warn = orgWarn;
+            }
+
+            assert.isUndefined(graph.modules[id(broken)]);
+            assert.equal(graph.coverageOnlyIds.indexOf(id(broken)), -1);
+            assert.isTrue(graph.coverageOnlyIds.indexOf(id(path.join(project, "src/unused.ts"))) !== -1, "the others are counted");
+            assert.equal(warned.length, 1);
+            assert.includes(warned[0], "Left out of the coverage: Failed to load '" + broken + "'\n" + broken + ":3:6");
+        });
+    });
+
+    describe("the tripwire module", () => {
+        // In a project that is not tripwire's own, whose graph would otherwise start from its sources
+        function tripwireOf(name: string): string {
+            const other = path.join(scratch, name);
+            write(other, "tsconfig.json", JSON.stringify(TS_CONFIG));
+            write(other, "node_modules/@nevware21/tripwire/package.json", JSON.stringify({ name: "@nevware21/tripwire", version: "1.0.0", main: "main.js" }));
+            write(other, "node_modules/@nevware21/tripwire/main.js", "exports.it = function () {};\n");
+            const test = write(other, "test/a.test.js", "require(\"@nevware21/tripwire\").it();\n");
+
+            return _createBrowserWorkerModuleGraph([ test ], other, {} as any).tripwireModuleId;
+        }
+
+        it("is never a project's own src/index.ts, or core/src/index.ts", () => {
+            const other = path.join(scratch, "other");
+            write(other, "package.json", JSON.stringify({ name: "other", version: "1.0.0" }));
+            write(other, "src/index.ts", "export const own = 1;\n");
+            write(other, "core/package.json", JSON.stringify({ name: "other-core", version: "1.0.0" }));
+            write(other, "core/src/index.ts", "export const own = 2;\n");
+            write(other, "core/dist/es5/main/tripwire.js", "exports.own = 3;\n");
+
+            assert.isFalse(tripwireOf("other").indexOf(id(path.join(other, "src"))) === 0);
+            assert.isFalse(tripwireOf("other").indexOf(id(path.join(other, "core"))) === 0);
+
+            // Nor with no package.json beside it
+            fs.unlinkSync(path.join(other, "core/package.json"));
+            fs.unlinkSync(path.join(other, "package.json"));
+            assert.isFalse(tripwireOf("other").indexOf(id(path.join(other, "src"))) === 0);
+            assert.isFalse(tripwireOf("other").indexOf(id(path.join(other, "core"))) === 0);
+        });
+
+        it("is that of tripwire's own repository, run from its root", () => {
+            const repo = path.join(scratch, "repo");
+            write(repo, "package.json", JSON.stringify({ name: "monorepo", version: "1.0.0" }));
+            write(repo, "core/package.json", JSON.stringify({ name: "@nevware21/tripwire", version: "1.0.0" }));
+            write(repo, "core/src/index.ts", "export function it() {}\n");
+
+            assert.equal(tripwireOf("repo"), id(path.join(repo, "core/src/index.ts")));
+        });
+
+        it("is the one built in tripwire's own folder when there are no sources there, and none is installed", () => {
+            const built = path.join(scratch, "built");
+            // Its real path, as Node resolves it (on macOS the temp folder is a link)
+            const main = fs.realpathSync(write(built, "core/dist/es5/main/tripwire.js", "exports.it = function () {};\n"));
+            const test = write(built, "test/a.test.js", "require(\"@nevware21/tripwire\").it();\n");
+            write(built, "core/package.json", JSON.stringify({ name: "@nevware21/tripwire", version: "1.0.0" }));
+
+            const graph = _createBrowserWorkerModuleGraph([ test ], built, {} as any);
+
+            assert.equal(graph.tripwireModuleId, id(main));
+            assert.deepEqual(graph.requires[id(test)], { "@nevware21/tripwire": id(main) }, "and is what the test has by the package's name");
+        });
+
+        it("is a user error, saying how to install it, when tripwire's own folder has neither", () => {
+            const bare = path.join(scratch, "bare");
+            const test = write(bare, "test/a.test.js", "require(\"@nevware21/tripwire\").it();\n");
+            write(bare, "core/package.json", JSON.stringify({ name: "@nevware21/tripwire", version: "1.0.0" }));
+
+            let error: any;
+            try {
+                _createBrowserWorkerModuleGraph([ test ], bare, {} as any);
+            } catch (e) {
+                error = e;
+            }
+
+            assert.isTrue(_isUserError(error), "" + error);
+            assert.includes(error.message, "Unable to resolve tripwire module for browser/worker target from '" + bare + "'. Cannot find module '");
+            assert.deepEqual(error.__tripwireUserErrorHints, [ "npm install --save-dev @nevware21/tripwire" ]);
+        });
+    });
+
     describe("modules from outside the project", () => {
         it("serves a package outside the project under its name and version", () => {
             write(scratch, "outside/pkg/package.json", JSON.stringify({ name: "outside-pkg", version: "3.0.0" }));
@@ -245,28 +363,42 @@ describe("execute module graph", function () {
     });
 
     describe("modules a browser cannot load", () => {
-        it("leaves the require of one of Node's own modules as it is written", () => {
-            const guarded = moduleFor("test/builtin.test.ts", "let fs: any;\ntry {\n    fs = require(\"node:fs\");\n} catch (e) {\n}\nexport const exists = !!fs;\n");
-
-            assert.includes(guarded, "require(\"node:fs\")");
+        it("has nothing for the require of one of Node's own modules", () => {
+            assert.deepEqual(requiresFor("test/builtin.test.ts", "let fs: any;\ntry {\n    fs = require(\"node:fs\");\n} catch (e) {\n}\nexport const exists = !!fs;\n"), {});
         });
 
-        it("leaves the require of a module that is not there as it is written", () => {
-            assert.includes(moduleFor("test/missing.test.ts", "export const gone = () => require(\"./not-here\");\n"), "require(\"./not-here\")");
-            assert.includes(moduleFor("test/notInstalled.test.ts", "export const gone = () => require(\"not-installed\");\n"), "require(\"not-installed\")");
-        });
-
-        it("takes no notice of a require that is only in a string", () => {
-            assert.includes(moduleFor("test/text.test.ts", "export const text = \"as in require('./gone')\";\n"), "require('./gone')");
+        it("has nothing for the require of a module that is not there", () => {
+            assert.deepEqual(requiresFor("test/missing.test.ts", "export const gone = () => require(\"./not-here\");\n"), {});
+            assert.deepEqual(requiresFor("test/notInstalled.test.ts", "export const gone = () => require(\"not-installed\");\n"), {});
         });
 
         it("takes no notice of a method or another function whose name ends with require", () => {
-            const source = moduleFor("test/methods.test.ts", "declare const loader: any, $require: any;\n" +
-                "export const all = [ loader.require(\"os\"), $require(\"os\"), { ...require(\"../src/data.json\") },require(\"os\") ];\n");
+            const dataId = id(path.join(project, "src/data.json"));
 
-            assert.includes(source, "loader.require(\"os\"), $require(\"os\")", "what each is passed is its own affair");
-            assert.includes(source, "require(" + JSON.stringify(id(path.join(project, "src/data.json"))) + ")", "a spread is no method");
-            assert.isFalse(/[^.$]require\("os"\)/.test(source), "the module's own require is pointed at the module");
+            assert.deepEqual(requiresFor("test/methods.test.ts", "declare const loader: any, $require: any;\n" +
+                "export const all = [ loader.require(\"os\"), $require(\"os\"), { ...require(\"../src/data.json\") } ];\n"),
+            { "../src/data.json": dataId }, "what each is passed is its own affair, and a spread is no method");
+            assert.deepEqual(requiresFor("test/listed.test.ts", "export const all = [ 1,require(\"os\") ];\n"), { os: "/__tripwire__/browser/os-shim.js" });
+        });
+
+        it("leaves the text of a string, a template and a comment that has a require in it as it is", () => {
+            write(project, "test/text.test.ts", [
+                "import { warn } from \"../src/helper\";",
+                "export const quoted = \"as in require('../src/helper')\";",
+                "export const template = `const { warn } = require(\"../src/helper\");`;",
+                "export const gone = 'require(\"./gone\")';",
+                "warn(quoted); // require(\"../src/helper\")",
+                ""
+            ].join("\n"));
+
+            const graph = graphFor([ "test/text.test.ts" ]);
+            const source = graph.modules[id(path.join(project, "test/text.test.ts"))];
+
+            assert.includes(source, "\"as in require('../src/helper')\"");
+            assert.includes(source, "`const { warn } = require(\"../src/helper\");`");
+            assert.includes(source, "'require(\"./gone\")'");
+            assert.includes(source, "// require(\"../src/helper\")");
+            assert.equal(source.indexOf(id(project)), -1, "where the project is, is in none of them");
         });
 
         it("gives a native addon a module that says what it is when it is loaded", () => {
@@ -287,7 +419,7 @@ describe("execute module graph", function () {
             write(project, "test/given.test.ts", "declare const require: any;\nexport const value = require(\"" + spec + "\");\n");
 
             const graph = graphFor([ "test/given.test.ts" ]);
-            const required = /value = require\("([^"]+)"\)/.exec(graph.modules[id(path.join(project, "test/given.test.ts"))])[1];
+            const required = graph.requires[id(path.join(project, "test/given.test.ts"))][spec];
             const modules = id(path.join(project, "node_modules")) + "/";
 
             return required.indexOf(modules) === 0 ? required.substring(modules.length) : required;
@@ -330,10 +462,10 @@ describe("execute module graph", function () {
             writePackage("main-field", { main: "node.js", browser: "browser.js" }, { "node.js": "", "browser.js": "" });
             given("maps-fs");
 
-            const source = graphFor([ "test/given.test.ts" ]).modules[id(path.join(project, "node_modules/maps-fs/index.js"))];
-            assert.includes(source, "exports.value = require(\"" + id(path.join(project, "node_modules/maps-fs/own-dep.js")) + "\")");
-            assert.includes(source, "exports.fs = require(\"/__tripwire__/browser/empty.js\")");
-            assert.includes(source, "exports.other = require(\"" + id(path.join(project, "node_modules/main-field")));
+            const requires = graphFor([ "test/given.test.ts" ]).requires[id(path.join(project, "node_modules/maps-fs/index.js"))];
+            assert.equal(requires.dep, id(path.join(project, "node_modules/maps-fs/own-dep.js")));
+            assert.equal(requires.fs, "/__tripwire__/browser/empty.js");
+            assert.equal(requires.other.indexOf(id(path.join(project, "node_modules/main-field")) + "/"), 0);
         });
 
         it("the browser condition of its exports, where there is one", () => {

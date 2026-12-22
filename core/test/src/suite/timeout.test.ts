@@ -126,17 +126,19 @@ describe("Test Timeout", () => {
         });
     });
 
-    it("should allow timeout to be set in beforeEach hook", function (done) {
+    it("should keep a timeout set in a beforeEach hook to that hook, as Mocha does", function (done) {
         const isolatedSuite = createSuite();
+        let hookTimeoutValue = 0;
         let testTimeoutValue = 0;
 
         useSuite(isolatedSuite, function () {
             selfDescribe("test suite", function () {
                 selfBeforeEach(function () {
                     this.timeout(4000);
+                    hookTimeoutValue = this.timeout();
                 });
 
-                selfIt("test with hook-set timeout", function () {
+                selfIt("test after a hook that set its timeout", function () {
                     testTimeoutValue = this.timeout();
                 });
             });
@@ -146,7 +148,8 @@ describe("Test Timeout", () => {
         doAwait(runner.run(), function () {
             const results = runner.getResults();
             assert.equal(results.passed, 1);
-            assert.equal(testTimeoutValue, 4000, "Timeout set in beforeEach should apply to test");
+            assert.equal(hookTimeoutValue, 4000, "The hook has the timeout it set");
+            assert.equal(testTimeoutValue, 2000, "The test has that of its suite, here the default");
             done();
         });
     });

@@ -1000,10 +1000,12 @@ function _executeFunctionWithResult<R>(fn: HookFunction, runContext: _ITestRunCo
     let timeoutHdlr: ITimerHandler | null = null;
     let completed = false;
     const theContext = _getSuiteThis(owner.declaredIn || owner.suite, runContext);
-    const settings = runContext._settings;
-    const orgTimeout = settings.timeout;
-    const orgSlow = settings.slow;
-    let timeout: number = orgTimeout();
+    const orgSettings = runContext._settings;
+
+    // Its own, as in Mocha: what it sets with this.timeout() or this.slow() is not what runs next's. The
+    // retries are those of the attempt, as the test is what is retried
+    const ownSettings = _createExecSettings(orgSettings.timeout(), orgSettings.slow());
+    let timeout: number = ownSettings.timeout();
     let syncResp: IExecResp<R> = {};
     let asyncResolve: ((resp: IExecResp<R>) => void) | null = null;
     let callReturnTime = -1;
@@ -1050,8 +1052,7 @@ function _executeFunctionWithResult<R>(fn: HookFunction, runContext: _ITestRunCo
 
         _cancelTimeout();
 
-        settings.timeout = orgTimeout;
-        settings.slow = orgSlow;
+        runContext._settings = orgSettings;
         syncResp = resp;
 
         done.fail = _noOpFn as any;
@@ -1197,10 +1198,10 @@ function _executeFunctionWithResult<R>(fn: HookFunction, runContext: _ITestRunCo
 
     function _timeout(ms?: number): number {
         if (ms === undefined) {
-            return orgTimeout();
+            return ownSettings.timeout();
         }
 
-        orgTimeout(ms);
+        ownSettings.timeout(ms);
 
         if (asyncExecution && timeoutHdlr && ms === timeout) {
             timeoutHdlr.refresh();
@@ -1222,11 +1223,11 @@ function _executeFunctionWithResult<R>(fn: HookFunction, runContext: _ITestRunCo
     }
 
     function _slow(ms?: number): number {
-        if (ms !== undefined && owner.test) {
+        if (ms !== undefined && owner.test && !owner.hook) {
             owner.test.slow = ms;
         }
 
-        return orgSlow(ms);
+        return ownSettings.slow(ms);
     }
 
     runContext.context = theContext;
@@ -1245,8 +1246,11 @@ function _executeFunctionWithResult<R>(fn: HookFunction, runContext: _ITestRunCo
     };
 
     try {
-        settings.timeout = _timeout;
-        settings.slow = _slow;
+        runContext._settings = {
+            timeout: _timeout,
+            slow: _slow,
+            retries: orgSettings.retries
+        };
 
         const useDone = fn.length > 0;
         const result = useDone ? fnCall(fn, theContext, done) : fnCall(fn, theContext);
@@ -1560,6 +1564,8 @@ function _runHooksWithResult(hooks: ISuiteHook[], suite: ITestSuite, runContext:
                 return;
             }
 
+            // The hook did not run, and so neither may its suite's tests: nothing else would say why
+            _recordHookFailure(runContext, hook, suite, currentTest, hookGroup, _thrownError(error, "A listener threw"));
             finalResp = { err: error as Error };
             return -1;
         }
@@ -1601,6 +1607,7 @@ function _runHooksWithResult(hooks: ISuiteHook[], suite: ITestSuite, runContext:
                     return -1;
                 }
             } catch (error) {
+                _recordHookFailure(runContext, hook, suite, currentTest, hookGroup, _thrownError(error, "A listener threw"));
                 finalResp = { err: error as Error };
                 return -1;
             }
@@ -1997,7 +2004,7 @@ function _runTestAsync(test: ITestCase, suite: ITestSuite, runContext: _ITestRun
 }
 
 function _runAfterAllHooksWithResult(suite: ITestSuite, runContext: ITestRunContext): IExecResp<IHookResponse> | IPromise<IExecResp<IHookResponse>> {
-    _useExecSettings(runContext, _createExecSettings(_getExecutionTimeout(runContext, suite)));
+    _useExecSettings(runContext, _createExecSettings(_getExecutionTimeout(runContext, suite), _getExecutionSlow(runContext, suite)));
     return _runHooksWithResult(_suiteHooks(suite, suite.afterAllHooks), suite, runContext, undefined, "afterAll");
 }
 
@@ -2362,7 +2369,7 @@ function _runSuiteAsync(suite: ITestSuite, runContext: ITestRunContext): ISuiteR
                 return suiteResult;
             }
 
-            _useExecSettings(runContext, _createExecSettings(_getExecutionTimeout(runContext, suite)));
+            _useExecSettings(runContext, _createExecSettings(_getExecutionTimeout(runContext, suite), _getExecutionSlow(runContext, suite)));
 
             return doAwait(_runHooksWithResult(_suiteHooks(suite, suite.beforeAllHooks), suite, runContext, undefined, "beforeAll"), (beforeResp) => {
                 if (beforeResp.skipped) {
@@ -2785,12 +2792,23 @@ export function createTestRunner(rootSuite: ITestSuite, parentHost?: IConfigHost
                         _metrics.endTime = runContext.end;
                         _metrics.runDuration = runContext.end - runContext.start;
                         _metrics.criticalPathDuration = _getCriticalPathDuration(_metrics);
-                        const summary = _getSummary(rootSuite, runContext);
-                        _notifyEnd(cfgHost, eListenerEvent.Run, () => summary);
 
                         // A failing before/after hook unwound the run to get here, but it is
                         // already fully described on the summary -- see _isRecordedHookError.
-                        const failed = !!error && !_isRecordedHookError(runContext, error);
+                        let failed = !!error && !_isRecordedHookError(runContext, error);
+
+                        try {
+                            const summary = _getSummary(rootSuite, runContext);
+                            _notifyEnd(cfgHost, eListenerEvent.Run, () => summary);
+                        } catch (e) {
+                            // A reporter that failed as it wrote its results. Nothing else is to settle this
+                            // promise, so left to escape, it had whoever ran the tests wait for ever
+                            if (!failed) {
+                                failed = true;
+                                error = _thrownError(e, "A listener threw");
+                            }
+                        }
+
                         _endMetricScope(runContext, runMetricScope, failed, 0, failed ? error as Error : undefined);
 
                         if (failed) {

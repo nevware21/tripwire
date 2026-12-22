@@ -12,7 +12,8 @@
     // No prototype, as in installDefineRegistry (shared/moduleLoader.ts): ts-utils' objCreate is not
     // loaded yet here, so this is the one place the registry is made with Object.create.
     window.__tripwireModules__ = window.__tripwireModules__ || Object.create(null);
-    window.__tripwireDefine__ = window.__tripwireDefine__ || function(id, factory) {
+    window.__tripwireDefine__ = window.__tripwireDefine__ || function(id, factory, requires) {
+      factory.requires = requires;
       window.__tripwireModules__[id] = factory;
     };
     window.__tripwireModuleLoadErrors__ = [];
