@@ -7,6 +7,7 @@
  */
 
 import { isFunction, isPromiseLike } from "@nevware21/ts-utils";
+import { createPromise, IPromise } from "@nevware21/ts-async";
 import { MsgSource } from "../../types/MsgSource";
 import { IAssertScope } from "../interface/IAssertScope";
 import { IAssertInst } from "../interface/IAssertInst";
@@ -15,6 +16,7 @@ import { AssertionFailure } from "../assertionFailure";
 import { AssertionFatal } from "../assertionFatal";
 import { cStackDetail } from "../../internal/_errorSupport";
 import { IParsedStack } from "../../internal/parseStack";
+import { useScope } from "../useScope";
 
 /**
  * Whether `value` is an ordinary assertion failure -- the kind a later clause may recover from.
@@ -33,6 +35,37 @@ function _isRecoverableFailure(value: any): boolean {
 }
 
 /**
+ * The instance a clause is given: a fresh one for `value`, whose failures only throw.
+ */
+function _clauseInst(scope: IAssertScope, value: any): IAssertInst {
+    // An isolated scope rather than a child: a child context proxies `eval` and the messages
+    // back through its parent chain, which is exactly how `not` and the other modifiers take
+    // effect -- so a child would evaluate each clause negated, and the `context.eval` of the
+    // verdict would then negate the combined result a second time. The isolated scope keeps this
+    // chain's configuration and instance handlers. It is asked of the scope rather than built
+    // here: this module is loaded by the instance prototype, so importing the scope factory
+    // from it would be a circular import.
+    let clauseScope = scope.newScope(value, true);
+
+    // A failure inside a clause must throw, and only throw. The context's own `eval` also
+    // notifies assertion listeners and, when a listener answers Continue, defers the failure
+    // onto the running test instead of throwing -- which would turn a satisfied `or` into a
+    // failed test, and inflate every listener's failure count. Modifiers used inside the
+    // clause (`e.is.not.string()`) still work: their child contexts proxy `eval` up to this.
+    clauseScope.updateCtx(value, {
+        eval: (parent: IScopeContext, expr: boolean, evalMsg?: MsgSource) => {
+            if (!expr) {
+                parent.fail(evalMsg, parent.getDetails(), parent._$stackFn);
+            }
+
+            return true;
+        }
+    });
+
+    return clauseScope.that;
+}
+
+/**
  * Asserts that at least one of the given clauses passes against the current value.
  *
  * Every clause is a function given its own fresh {@link IAssertInst} for the same value, with none
@@ -43,14 +76,17 @@ function _isRecoverableFailure(value: any): boolean {
  * only the combined verdict is -- so a satisfied `or` is one passing assertion, not one pass and
  * several failures.
  *
- * Clauses must be synchronous. A clause that returns a promise cannot be given a verdict here, so
- * it is an `AssertionFatal` rather than a pass that silently drops a later rejection. An
+ * A clause may be asynchronous. Once one returns a promise, `or` returns a promise too: the clause
+ * passes when its promise resolves and fails when it rejects with an assertion failure, the clauses
+ * after it run once it has settled, and the promise `or` returns resolves to the instance, or rejects
+ * with the combined failure, once the verdict is reached. Until a clause returns a promise `or` is
+ * synchronous, so a synchronous clause that passes first never waits on a later one. An
  * `AssertionFatal` (an argument the assertion could not use) or any non-assertion error thrown by a
- * clause is propagated unchanged.
+ * clause, or rejecting its promise, is propagated unchanged.
  *
  * @param this - The assert scope.
- * @param clauses - One or more functions, each performing a synchronous assertion on the instance it is given.
- * @returns - The assert scope.
+ * @param clauses - One or more functions, each performing an assertion on the instance it is given.
+ * @returns - The assert scope, or a promise of it once a clause returns a promise.
  * @since 0.2.0
  * @example
  * ```typescript
@@ -60,6 +96,7 @@ function _isRecoverableFailure(value: any): boolean {
  * expect(5).or(e => e.is.above(10), e => e.is.below(0));     // Fails: both clauses fail
  * expect(5).not.or(e => e.is.string(), e => e.is.above(10)); // Passes: neither clause passes
  * expect(5).or(e => e.is.number()).and.is.above(1);          // Chains on like any other assertion
+ * await expect(5).or(async e => e.is.string(), e => e.is.number()); // A promise, as a clause is async
  * ```
  */
 export function orFunc<R>(this: IAssertScope, ...clauses: Array<(inst: IAssertInst) => any>): R {
@@ -79,61 +116,81 @@ export function orFunc<R>(this: IAssertScope, ...clauses: Array<(inst: IAssertIn
     }
 
     let reasons: string[] = [];
-    let passed = false;
 
-    for (let lp = 0; lp < clauses.length && !passed; lp++) {
-        // An isolated scope rather than a child: a child context proxies `eval` and the messages
-        // back through its parent chain, which is exactly how `not` and the other modifiers take
-        // effect -- so a child would evaluate each clause negated, and the `context.eval` below
-        // would then negate the combined result a second time. The isolated scope keeps this
-        // chain's configuration and instance handlers. It is asked of the scope rather than built
-        // here: this module is loaded by the instance prototype, so importing the scope factory
-        // from it would be a circular import.
-        let clauseScope = scope.newScope(value, true);
-
-        // A failure inside a clause must throw, and only throw. The context's own `eval` also
-        // notifies assertion listeners and, when a listener answers Continue, defers the failure
-        // onto the running test instead of throwing -- which would turn a satisfied `or` into a
-        // failed test, and inflate every listener's failure count. Modifiers used inside the
-        // clause (`e.is.not.string()`) still work: their child contexts proxy `eval` up to this.
-        clauseScope.updateCtx(value, {
-            eval: (parent: IScopeContext, expr: boolean, evalMsg?: MsgSource) => {
-                if (!expr) {
-                    parent.fail(evalMsg, parent.getDetails(), parent._$stackFn);
-                }
-
-                return true;
-            }
-        });
-
-        try {
-            let result = clauses[lp](clauseScope.that);
-            if (isPromiseLike(result)) {
-                // Absorb the promise first: a rejection it may settle with later is already
-                // accounted for by the fatal thrown here, and must not surface as unhandled.
-                result.then(null, () => { /* reported via the fatal below */ });
-                context.set("clauseIndex", lp + 1);
-                context.fatal("or() clauses must be synchronous: clause {clauseIndex} returned a promise");
-            }
-
-            passed = true;
-        } catch (e) {
-            if (!_isRecoverableFailure(e)) {
-                throw e;
-            }
-
-            // The clause's own wording only: its full message also describes its props (`::: running ...`),
-            // which would be repeated inside this list and then again by the combined failure's own props.
-            const detail: IParsedStack = (e as any)[cStackDetail];
-            reasons.push((detail && detail.message) || (e as Error).message);
+    // A failure a later clause may recover from is noted; anything else propagates
+    function _failed(e: any) {
+        if (!_isRecoverableFailure(e)) {
+            throw e;
         }
+
+        // The clause's own wording only: its full message also describes its props (`::: running ...`),
+        // which would be repeated inside this list and then again by the combined failure's own props.
+        const detail: IParsedStack = e[cStackDetail];
+        reasons.push((detail && detail.message) || (e as Error).message);
     }
 
-    context.set("clauseCount", clauses.length);
-    context.set("reasons", reasons);
-    // Worded so that it is true in both polarities: under `not` the message reads
-    // "not expected ... to pass at least one of N assertions (failures: [...])".
-    context.eval(passed, "expected {value} to pass at least one of {clauseCount} assertions (failures: {reasons})");
+    // Runs the clauses from `start` until one passes: whether one did, or a promise of that from the
+    // first clause that returns one
+    function _run(start: number): boolean | IPromise<boolean> {
+        for (let lp = start; lp < clauses.length; lp++) {
+            let result: any;
+            try {
+                result = clauses[lp](_clauseInst(scope, value));
+            } catch (e) {
+                _failed(e);
+                continue;
+            }
+
+            if (!isPromiseLike(result)) {
+                return true;
+            }
+
+            return createPromise<boolean>((resolve, reject) => {
+                result.then(() => {
+                    resolve(true);
+                }, (reason: any) => {
+                    try {
+                        _failed(reason);
+                        resolve(_run(lp + 1));
+                    } catch (e) {
+                        reject(e);
+                    }
+                });
+            });
+        }
+
+        return false;
+    }
+
+    function _verdict(passed: boolean) {
+        context.set("clauseCount", clauses.length);
+        context.set("reasons", reasons);
+        // Worded so that it is true in both polarities: under `not` the message reads
+        // "not expected ... to pass at least one of N assertions (failures: [...])".
+        context.eval(passed, "expected {value} to pass at least one of {clauseCount} assertions (failures: {reasons})");
+    }
+
+    // Taken now: once `or` has returned, the scope's `that` is whatever it returned
+    let theInst = scope.that;
+    let passed = _run(0);
+    if (isPromiseLike(passed)) {
+        let pending = passed;
+
+        return createPromise<any>((resolve, reject) => {
+            pending.then((ok: boolean) => {
+                try {
+                    // Inside the scope of the assertion, as `rejects()` is, so that a failure says what the
+                    // assertion was doing just as a synchronous one does
+                    useScope(context, () => _verdict(ok));
+                    resolve(theInst);
+                } catch (e) {
+                    reject(e);
+                }
+            }, reject);
+        }) as any;
+    }
+
+    _verdict(passed);
 
     return scope.that;
 }

@@ -141,6 +141,7 @@ function _loadTripwire(cwd: string, projectPath?: string, tsconfigOverrides?: { 
 
 function _printUsage() {
     console.log("tripwire [options] <glob...>");
+    console.log("  With no arguments at all, runs the test files the config file's \"spec\" names.");
     console.log("");
     console.log("Options:");
     console.log("  -p, --project <tsconfig.json> TypeScript project file (default: ./tsconfig.json)");
@@ -149,6 +150,10 @@ function _printUsage() {
     console.log("  --browser-launch <mode[:style]> Browser launch mode for browser/worker targets (mode: puppeteer|open|manual; style: classic|slate)");
     console.log("  --browser-style <classic|slate> Browser UI style for interactive mode (default: classic)");
     console.log("  --browser-theme <list>     " + browserThemeHelp());
+    console.log("  --browser-arg <flag>       Start Chrome with this flag too, for a Puppeteer run (repeatable),");
+    console.log("                               eg. --browser-arg=--lang=de");
+    console.log("  --browser-no-activity-timeout <ms> Fail a Puppeteer run whose page gives no sign of life for this");
+    console.log("                               long, as one stuck in an endless loop does (default: 30000; 0 = no limit)");
     console.log("  --ux-provider <module>     Custom browser UX provider module, overriding the built-in one");
     console.log("  --open-browser              Alias for --browser-launch open");
     console.log("  --manual-browser            Alias for --browser-launch manual");
@@ -213,11 +218,10 @@ function _printUsage() {
     console.log("  --ignore <glob>             Exclude files matching glob");
     console.log("  -b, --bail                  Abort on first test failure");
     console.log("  --fail-on-hook              Fail the run when a lifecycle hook (before/beforeEach/afterEach/");
-    console.log("                               after) fails or times out, even if every test itself passed.");
-    console.log("                               Such a failure is otherwise easy to miss: it belongs to no test,");
-    console.log("                               so it never reaches the pass/fail counts. Reports each failing");
-    console.log("                               hook and exits non-zero.");
-    console.log("  --no-fail-on-hook           Only warn about failing hooks (default)");
+    console.log("                               after) fails or times out, even if every test itself passed");
+    console.log("                               (default). Such a failure belongs to no test, so it never reaches");
+    console.log("                               the pass/fail counts: each failing hook is reported on its own.");
+    console.log("  --no-fail-on-hook           Only warn about failing hooks");
     console.log("  --trace                     Show each test and assertion as it executes");
     console.log("  --coverage                  Collect and write browser/worker coverage when using Puppeteer");
     console.log("  --no-coverage               Disable browser/worker coverage collection (default)");
@@ -231,6 +235,10 @@ function _printUsage() {
     console.log("  --coverage-src <glob>        Where this project's sources live, so files no test imported are still");
     console.log("                               reported (default: src/**/*.ts). Repeatable, or comma-separated. Set this");
     console.log("                               when sources are not under src/, or they are silently left out of coverage.");
+    console.log("  --coverage-exclude <glob>   Source files the browser/worker coverage leaves out, as Karma's");
+    console.log("                               coverageOptions.exclude did. Repeatable, or comma-separated.");
+    console.log("  --coverage-dir <path>       Folder the browser/worker coverage is written under, in a folder per");
+    console.log("                               target (default: coverage, eg. coverage/browser/coverage-final.json)");
     console.log("  --reporter <name>            Test-result reporter to use (default: spec). One of: " + _REPORTER_NAMES.join(", ") + ".");
     console.log("                               Repeatable, or comma-separated, for multiple reporters (eg. spec,xunit).");
     console.log("                               (config file only) reporters: string[] (or 'reporter', an accepted");

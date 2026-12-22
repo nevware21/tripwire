@@ -226,11 +226,132 @@ describe("ux rendering", () => {
             rendering.updateSuiteStatus("no such suite");
         });
 
+        it("keeps a suite running, and open, between its tests until its own suiteDone", () => {
+            execution._handleSuiteStart([ "s" ]);
+            execution._handleTestStart([ "s" ], "first", noFilter);
+            execution._handleTestDone([ "s" ], "first", "passed", 1, "", noFilter);
+            const suite = suiteState["s"];
+
+            assert.equal(suite.chip.textContent, "running 1/1", "its next test may yet start");
+            assert.isTrue(suite.details.open);
+
+            execution._handleTestStart([ "s" ], "second", noFilter);
+            execution._handleTestDone([ "s" ], "second", "passed", 1, "", noFilter);
+            execution._handleSuiteDone([ "s" ], 4);
+
+            assert.equal(suite.chip.textContent, "passed");
+            assert.isFalse(suite.details.open);
+        });
+
+        it("opens a suite again for a describe of the same name in a later file", () => {
+            execution._handleSuiteStart([ "s" ]);
+            execution._handleTestStart([ "s" ], "of the first file", noFilter);
+            execution._handleTestDone([ "s" ], "of the first file", "passed", 1, "", noFilter);
+            execution._handleSuiteDone([ "s" ], 2);
+            const suite = suiteState["s"];
+            assert.equal(suite.chip.textContent, "passed");
+
+            execution._handleSuiteStart([ "s" ]);
+
+            assert.equal(suite.chip.textContent, "running 1/1");
+            assert.isTrue(suite.details.open);
+
+            execution._handleTestStart([ "s" ], "of the second file", noFilter);
+            execution._handleTestDone([ "s" ], "of the second file", "passed", 1, "", noFilter);
+            execution._handleSuiteDone([ "s" ], 1);
+
+            assert.equal(suite.chip.textContent, "passed", "the second describe's suiteDone ends it again");
+            assert.isFalse(suite.details.open);
+        });
+
+        it("ends the \"(default suite)\" as the first suite starts, and opens it again for a test of its own", () => {
+            execution._handleTestStart([], "outside any describe", noFilter);
+            execution._handleTestDone([], "outside any describe", "passed", 1, "", noFilter);
+            const root = suiteState[makeSuiteKey([])];
+            assert.equal(root.chip.textContent, "running 1/1", "no suiteDone is sent for it");
+
+            execution._handleSuiteStart([ "s" ]);
+
+            assert.equal(root.chip.textContent, "passed", "its tests run before any suite's");
+            assert.isFalse(root.details.open);
+
+            execution._handleTestStart([], "outside any describe, again", noFilter);
+
+            assert.equal(root.chip.textContent, "running 1/2");
+            assert.isTrue(root.details.open);
+        });
+
+        it("ends, as the run does, every suite no suiteDone ended", () => {
+            execution._handleTestStart([ "left", "inner" ], "t", noFilter);
+            execution._handleTestDone([ "left", "inner" ], "t", "passed", 1, "", noFilter);
+            execution._handleSuiteStart([ "done" ]);
+            execution._handleTestDone([ "done" ], "t", "failed", 1, "boom", noFilter);
+            execution._handleSuiteDone([ "done" ], 1);
+            assert.equal(suiteState["left"].chip.textContent, "running 1/1");
+
+            rendering.endAllSuites();
+
+            assert.equal(suiteState["left"].chip.textContent, "passed");
+            assert.equal(suiteState["left > inner"].chip.textContent, "passed");
+            assert.equal(suiteState["done"].chip.textContent, "failed");
+            assert.isTrue(suiteState["done"].details.open);
+        });
+
+        it("fails, as the run ends, a test it started and never finished, and ends its suites", () => {
+            execution._handleSuiteStart([ "outer" ]);
+            execution._handleSuiteStart([ "outer", "inner" ]);
+            execution._handleTestStart([ "outer", "inner" ], "a", noFilter);
+            execution._handleTestDone([ "outer", "inner" ], "a", "passed", 1, "", noFilter);
+            const b = execution._handleTestStart([ "outer", "inner" ], "b", noFilter);
+
+            execution._handleRunEnd(noFilter);
+
+            assert.equal(b.status, "failed");
+            assert.equal(b.chip.textContent, "failed");
+            assert.includes(textOf(b.assertions), "The run ended before this test did");
+            assert.equal(kids(b.assertions).length, 1, "said once");
+            assert.equal(suiteState["outer > inner"].chip.textContent, "failed");
+            assert.equal(suiteState["outer"].chip.textContent, "failed");
+            assert.equal(suiteState["outer"].done, 2);
+            assert.equal(testState[b.key], b);
+        });
+
+        it("says why it failed a test the run ended, below the assertions that test had made", () => {
+            execution._handleSuiteStart([ "s" ]);
+            const drawn = execution._handleTestStart([ "s" ], "drawn", noFilter);
+            assertionDomQueue.push({ testKey: drawn.key, passed: true, label: "equal(1, 1)", errorText: "" });
+            rendering.flushAssertionDomQueue(dom.assertCount);
+
+            execution._handleRunEnd(noFilter);
+
+            assert.equal(drawn.status, "failed");
+            assert.deepEqual(kids(drawn.assertions).map((item: any) => shownTextOf(item)), [
+                "✓ equal(1, 1)",
+                "✗ Test failed -> The run ended before this test did"
+            ]);
+
+            // One still waiting for its frame is drawn first
+            const queued = execution._handleTestStart([ "s" ], "queued", noFilter);
+            assertionDomQueue.push({ testKey: queued.key, passed: true, label: "ok(true)", errorText: "" });
+            setAssertionFlushScheduled(true);
+
+            execution._handleRunEnd(noFilter);
+
+            assert.deepEqual(kids(queued.assertions).map((item: any) => shownTextOf(item)), [
+                "✓ ok(true)",
+                "✗ Test failed -> The run ended before this test did"
+            ]);
+            assert.equal(assertionDomQueue.length, 0);
+            assert.isFalse(assertionFlushScheduled);
+        });
+
         it("opens a failed suite and collapses a passed one", () => {
             const failing = rendering.ensureSuiteNode([ "failing" ]);
             const passing = rendering.ensureSuiteNode([ "passing" ]);
             failing.failed = 1;
+            failing.ended = true;
             passing.durationMs = 5;
+            passing.ended = true;
 
             rendering.updateSuiteStatus("failing");
             rendering.updateSuiteStatus("passing");
@@ -248,6 +369,7 @@ describe("ux rendering", () => {
             suite.total = 2;
             suite.done = 2;
             suite.skipped = 2;
+            suite.ended = true;
 
             rendering.updateSuiteStatus("later");
 
@@ -262,6 +384,8 @@ describe("ux rendering", () => {
             setHighlightSelection("outer > inner", "");
             const outer = rendering.ensureSuiteNode([ "outer" ]);
             const inner = rendering.ensureSuiteNode([ "outer", "inner" ]);
+            outer.ended = true;
+            inner.ended = true;
 
             rendering.updateSuiteStatus("outer");
             rendering.updateSuiteStatus("outer > inner");
@@ -275,6 +399,7 @@ describe("ux rendering", () => {
         it("keeps the default suite open for a highlighted test of its own", () => {
             setHighlightSelection("", "top level test");
             const root = rendering.ensureSuiteNode([]);
+            root.ended = true;
 
             rendering.updateSuiteStatus(root.key);
 
@@ -309,7 +434,7 @@ describe("ux rendering", () => {
             const test = rendering.ensureTestNode([ "s" ], "t");
             assertionDomQueue.push(
                 { testKey: test.key, passed: true, label: "equal(1, 1)", errorText: "" },
-                { testKey: test.key, passed: false, label: "equal", errorText: "no ::: detail", expected: "1" }
+                { testKey: test.key, passed: false, label: "equal", errorText: "no", detail: "detail", expected: "1" }
             );
 
             rendering.flushAssertionDomQueue(null);
@@ -324,13 +449,14 @@ describe("ux rendering", () => {
             assert.equal(find(fail, "assert-details").kids[1].getAttribute("tabindex"), "0", "a long description scrolls, so the keyboard can reach it");
         });
 
-        it("shows a failure's expected and actual values, and folds the rest of its description away", () => {
+        it("shows a failure's expected and actual values, and folds what it was doing away", () => {
             const test = rendering.ensureTestNode([ "s" ], "t");
             assertionDomQueue.push({
                 testKey: test.key,
                 passed: false,
                 label: "equal",
-                errorText: "expected 1 to equal 2 ::: running \"equal()\" with (1)",
+                errorText: "expected 1 to equal 2",
+                detail: "running \"equal()\" with (1)",
                 expected: "2",
                 actual: "1"
             });
@@ -357,7 +483,7 @@ describe("ux rendering", () => {
             const test = rendering.ensureTestNode([ "s" ], "t");
             assertionDomQueue.push(
                 { testKey: test.key, passed: false, label: "isOk(value)", errorText: "expected undefined to be truthy", actual: "undefined" },
-                { testKey: test.key, passed: false, label: "fail", errorText: " ::: thrown by fail()" }
+                { testKey: test.key, passed: false, label: "fail", errorText: "", detail: "thrown by fail()" }
             );
 
             rendering.flushAssertionDomQueue(null);
@@ -371,6 +497,17 @@ describe("ux rendering", () => {
             assert.equal(shownTextOf(find(detailOnly, "assert-message")), "✗ fail");
             assert.isNull(find(detailOnly, "assert-values"));
             assert.equal(textOf(find(detailOnly, "assert-details")), "Detailsthrown by fail()");
+        });
+
+        it("keeps a message that holds \" ::: \" whole, making no Details from it", () => {
+            const test = rendering.ensureTestNode([ "s" ], "t");
+            assertionDomQueue.push({ testKey: test.key, passed: false, label: "isOk(value)", errorText: "expected \"a ::: b\" to equal \"c\"" });
+
+            rendering.flushAssertionDomQueue(null);
+
+            const item = kids(test.assertions)[0];
+            assert.equal(shownTextOf(item), "✗ isOk(value) -> expected \"a ::: b\" to equal \"c\"");
+            assert.isNull(find(item, "assert-details"));
         });
 
         it("keeps only the latest assertions of a very long test", () => {
@@ -610,6 +747,7 @@ describe("ux rendering", () => {
 
             execution._handleTestDone([ "outer", "inner" ], "t", "failed", 3, "boom", noFilter);
             execution._handleTestDone([ "outer", "inner" ], "t", "failed", 3, "boom", noFilter);
+            execution._handleSuiteDone([ "outer", "inner" ], 3);
 
             assert.equal(suiteState["outer"].done, 1);
             assert.equal(suiteState["outer"].failed, 1);
@@ -619,6 +757,7 @@ describe("ux rendering", () => {
         it("shows skipped and pending tests as skipped: not failed, and not claimed to have passed", () => {
             const skipped = execution._handleTestDone([ "s" ], "skipped", "skipped", 0, "", noFilter);
             const pending = execution._handleTestDone([ "s" ], "pending", "", 0, "", noFilter);
+            execution._handleSuiteDone([ "s" ], 0);
 
             assert.equal(skipped.status, "skipped");
             assert.equal(pending.status, "skipped");

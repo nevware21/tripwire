@@ -50,7 +50,7 @@ export function _shouldShowTestNode(node: any) {
         return true;
     }
 
-    return node && (node.status === "failed" || node.status === "running");
+    return !!node && (node.status === "failed" || node.status === "running");
 }
 
 /**

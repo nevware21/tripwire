@@ -10,6 +10,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as ts from "typescript";
+import { originalPositionFor, TraceMap } from "@jridgewell/trace-mapping";
 import { assert } from "@nevware21/tripwire";
 import { createInstrumenter, extractSourceMap, IstanbulCoverageInstrumenter } from "../../../src/codecov/instrumenter";
 import { _isUserError, _userErrorHints } from "../../../src/internal/userError";
@@ -118,6 +119,24 @@ describe("codecov instrumenter", () => {
             assert.isObject(sourceMap);
             instrumenter.instrument(compiled, moduleId, sourceMap);
             assert.isObject(instrumenter.getLastFileCoverage().inputSourceMap, "the input map travels with the coverage");
+        });
+
+        it("gives the instrumented code a map of its own, from where its lines are to where they came from", () => {
+            const compiled = ts.transpileModule("interface IGone {\n    gone: number;\n}\nexport function fail(): void {\n    throw new Error(\"here\");\n}\n", {
+                compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2018, inlineSourceMap: true, inlineSources: true },
+                fileName: path.join(scratch, "src", "c.ts")
+            }).outputText;
+            const moduleId = path.join(scratch, "src", "c.ts");
+            const output = createInstrumenter(scratch).instrument(compiled, moduleId, extractSourceMap(compiled, moduleId));
+
+            assert.equal(output.split("sourceMappingURL=").length, 2, "one map, not the compiled code's as well");
+            const map = new TraceMap(extractSourceMap(output, moduleId));
+            const lines = output.split("\n");
+            const line = lines.findIndex((text) => /^\s*throw new Error/.test(text));
+            const place = originalPositionFor(map, { line: line + 1, column: lines[line].indexOf("throw") });
+
+            assert.equal(path.basename(place.source), "c.ts");
+            assert.equal(place.line, 5);
         });
 
         it("reports a missing instrumenter module as a user error with install hints", () => {

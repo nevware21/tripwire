@@ -2,11 +2,14 @@
  * @nevware21/tripwire
  * https://github.com/nevware21/tripwire
  *
- * Copyright (c) 2024 NevWare21 Solutions LLC
+ * Copyright (c) 2024-2026 NevWare21 Solutions LLC
  * Licensed under the MIT license.
  */
 
-import { dumpObj, getLazy, ILazyValue, newSymbol, objCreate, objDefine } from "@nevware21/ts-utils";
+import {
+    arrForEach, dumpObj, getLazy, ILazyValue, newSymbol, objCreate, objDefine, objDefineProp, objGetOwnPropertyDescriptor,
+    objHasOwnProperty, objKeys
+} from "@nevware21/ts-utils";
 import { IAssertInstHandlers } from "../interface/IAssertInstHandlers";
 import { IAssertInstCore } from "../interface/IAssertInstCore";
 import { IAssertScope } from "../interface/IAssertScope";
@@ -27,6 +30,15 @@ const cAssertTag:symbol = newSymbol("@nevware21/tripwire#IAssertInst");
  * to ensure uniqueness across multiple instances of the library.
  */
 const cScopeTag:symbol = newSymbol("@nevware21/tripwire#IAssertScope");
+
+/**
+ * @internal
+ * @ignore
+ * The symbol a shared operation prototype keeps its own operations under, as the property descriptors
+ * {@link _createOpInst} gives each instance, using `newSymbol` to ensure uniqueness across multiple
+ * instances of the library.
+ */
+const cOpDescsTag:symbol = newSymbol("@nevware21/tripwire#opDescs");
 
 /**
  * @internal
@@ -89,13 +101,87 @@ export function _tagAssertInst(target: any): void {
 }
 
 /**
+ * @internal
+ * @ignore
+ * The operations a shared operation prototype gives each instance created from it as its own: their names,
+ * and the property descriptor of each at the same index.
+ */
+interface _IOpDescs {
+    k: string[];
+    d: PropertyDescriptor[];
+}
+
+/**
+ * The operations a shared operation prototype defines itself, as the property descriptors each instance
+ * created from it is given as its own, built the first time the prototype is used and kept on it. The
+ * getters are the prototype's own, which resolve their scope from the instance they are read from, so
+ * every instance shares them; none of Object's own names (`constructor`, `toString`, ...) is copied, and
+ * nothing the prototype inherits (`fail`, `fatal`) is either.
+ *
+ * Each copy is configurable, as each instance's operations were when every instance defined its own
+ * (0.1.8), so an operation an instance owns can still be replaced on that instance.
+ * @internal
+ */
+function _getOpDescs(proto: any): _IOpDescs {
+    let ops: _IOpDescs = objHasOwnProperty(proto, cOpDescsTag) ? proto[cOpDescsTag] : null;
+    if (!ops) {
+        ops = { k: [], d: [] };
+        arrForEach(objKeys(proto), (key) => {
+            if (!objHasOwnProperty(Object.prototype, key)) {
+                let desc = objGetOwnPropertyDescriptor(proto, key);
+                if (desc) {
+                    // Only the fields the operation has: an engine defines a property given an explicit
+                    // `set: undefined` at about twice the cost of one given only its getter
+                    let opDesc: PropertyDescriptor = {
+                        configurable: true,
+                        enumerable: desc.enumerable
+                    };
+                    if (desc.get || desc.set) {
+                        if (desc.get) {
+                            opDesc.get = desc.get;
+                        }
+                        if (desc.set) {
+                            opDesc.set = desc.set;
+                        }
+                    } else {
+                        opDesc.value = desc.value;
+                        opDesc.writable = desc.writable;
+                    }
+
+                    ops.k.push(key);
+                    ops.d.push(opDesc);
+                }
+            }
+        });
+
+        objDefine(proto, cOpDescsTag, {
+            v: ops,
+            e: false
+        });
+    }
+
+    return ops;
+}
+
+/**
  * Creates a new operation instance from a shared (already tagged and populated) prototype, binding it to
- * the provided scope. This is the fast path used by `createOperation` so that the operation functions are
- * defined once on the prototype rather than on every instance.
+ * the provided scope. This is the fast path used by `createOperation`: the operation getters are created
+ * once, on the prototype, and each instance is given them as its own properties, so that `Object.keys()`
+ * and `hasOwnProperty()` see an instance's operations as they did when every instance created its own.
+ *
+ * They are defined one at a time, always in the same order: an engine then gives every instance from the
+ * prototype the same shape, which costs about a third less than a single `Object.create(proto, descs)`.
  * @internal
  */
 export function _createOpInst(proto: any, scope: IAssertScope): any {
     let inst = objCreate(proto);
+    let ops = _getOpDescs(proto);
+    let keys = ops.k;
+    let descs = ops.d;
+    for (let lp = 0; lp < keys.length; lp++) {
+        objDefineProp(inst, keys[lp], descs[lp]);
+    }
+
     objDefine(inst, cScopeTag, {
         v: scope,
         e: false

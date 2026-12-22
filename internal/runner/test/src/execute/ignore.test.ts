@@ -8,7 +8,7 @@
 
 import * as path from "path";
 import { assert } from "@nevware21/tripwire";
-import { _applyIgnoredFilePatterns } from "../../../src/execute/ignore";
+import { _applyIgnoredFilePatterns, _createFileMatcher } from "../../../src/execute/ignore";
 
 /**
  * `--ignore` patterns are matched against each file's path relative to the working directory, with
@@ -22,6 +22,13 @@ describe("execute ignore patterns", () => {
         path.join(cwd, "test", "fixtures", "c.test.ts"),
         path.join(cwd, "src", "d.ts")
     ];
+
+    it("matches a file against each pattern in turn", () => {
+        const matches = _createFileMatcher([ "./src/*.ts", "test\\fixtures\\**" ]);
+
+        assert.deepEqual(files.map((file) => matches(file, cwd)), [ false, false, true, true ]);
+        assert.isFalse(_createFileMatcher([])(files[0], cwd), "no pattern matches nothing");
+    });
 
     it("returns the same array when there is nothing to ignore", () => {
         const result = _applyIgnoredFilePatterns(files, cwd, []);

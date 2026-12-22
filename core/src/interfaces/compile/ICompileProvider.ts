@@ -31,6 +31,9 @@ export interface ICompileProvider {
      * caller running that check separately.
      * @param tsconfigOverrides - Optional compiler options that override whatever the loaded
      * project file (`projectPath`) specifies for those same keys.
+     * @param hookOptions - Optional settings of the run: the files it matched, and how it may
+     * cache, transpile and scope its type-check (see {@link ICompileHookOptions}). A provider that
+     * ignores them still works.
      */
     registerHook(projectPath: string, cwd: string, checkDiagnostics?: boolean, tsconfigOverrides?: { [key: string]: any }, hookOptions?: ICompileHookOptions): void;
 
@@ -41,7 +44,9 @@ export interface ICompileProvider {
      * @param cwd - The current working directory.
      * @param generateMap - Optional flag to indicate if a source map should be generated.
      * @param projectPath - Optional TypeScript project file to use for program-aware transpilation.
+     * @param tsconfigOverrides - Optional compiler options that override whatever the project file
+     * specifies for those same keys, as for {@link ICompileProvider.registerHook}.
      * @returns The transpiled JavaScript code.
      */
-    transpile(filePath: string, source: string, cwd: string, generateMap?: boolean, projectPath?: string): string;
+    transpile(filePath: string, source: string, cwd: string, generateMap?: boolean, projectPath?: string, tsconfigOverrides?: { [key: string]: any }): string;
 }

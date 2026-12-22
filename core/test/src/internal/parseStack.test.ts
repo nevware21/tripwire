@@ -343,6 +343,77 @@ describe("stackParser", function () {
         expect(parsed.formatStack(99)).equals(sampleStack);
     });
 
+    describe("given the error's message", function () {
+        const frames = "    at first (./a.ts:1:2)\n    at second (./b.ts:3:4)";
+
+        it("should tell a message with lines like frames apart from them", function () {
+            const message = "Told:\n    at lunch\nand then\n    at home";
+            const parsed = parseStack("MyError: " + message + "\n" + frames, message);
+
+            assert.equal(parsed.name, "MyError");
+            assert.equal(parsed.message, message);
+            assert.deepEqual(parsed.lines, frames.split("\n"));
+            assert.equal(parsed.formatStack(), "MyError: " + message + "\n" + frames);
+        });
+
+        it("should keep the text that follows the frames", function () {
+            const parsed = parseStack("MyError: boo\n" + frames + "\nInner Exception: that\n    at third (./c.ts:5:6)", "boo");
+
+            assert.equal(parsed.lines.length, 2);
+            assert.equal(parsed.trailMessage, "Inner Exception: that\n    at third (./c.ts:5:6)");
+        });
+
+        it("should take a message with no name before it", function () {
+            const parsed = parseStack("boo\n" + frames, "boo");
+
+            assert.equal(parsed.name, "<unknown>");
+            assert.equal(parsed.message, "boo");
+            assert.equal(parsed.lines.length, 2);
+        });
+
+        it("should not take a later line with the same text for the message", function () {
+            const parsed = parseStack("MyError: other\n    at first (./first.ts:1:2)", "first");
+
+            assert.equal(parsed.message, "other", "the stack's own header is kept");
+            assert.deepEqual(parsed.lines, ["    at first (./first.ts:1:2)"]);
+        });
+
+        it("should take a stack with no header, as Firefox and Safari give, as frames alone", function () {
+            const stack = "first@http://localhost/a.js:1:2\nsecond@http://localhost/b.js:3:4";
+            const parsed = parseStack(stack, "boo");
+
+            assert.equal(parsed.message, "boo");
+            assert.deepEqual(parsed.lines, stack.split("\n"));
+        });
+
+        it("should take a stack with no header whose first frame starts as the message does as frames alone", function () {
+            const stack = "customError@http://localhost/a.js:1:2\nsecond@http://localhost/b.js:3:4";
+
+            ["custom", "c", "customError"].forEach((message) => {
+                const parsed = parseStack(stack, message);
+
+                assert.equal(parsed.message, message);
+                assert.deepEqual(parsed.lines, stack.split("\n"), "no frame is taken for the message " + message);
+            });
+        });
+
+        it("should not take a name that starts as the message does for the message", function () {
+            const parsed = parseStack("TimeoutError: Timeout\n" + frames, "Timeout");
+
+            assert.equal(parsed.name, "TimeoutError");
+            assert.equal(parsed.message, "Timeout");
+            assert.deepEqual(parsed.lines, frames.split("\n"));
+        });
+
+        it("should take a stack of the message alone as having no frames", function () {
+            const parsed = parseStack("MyError: boo", "boo");
+
+            assert.equal(parsed.name, "MyError");
+            assert.equal(parsed.message, "boo");
+            assert.equal(parsed.lines.length, 0);
+        });
+    });
+
     it("validate trimming of stack", function () {
         const sampleStack = "expected error stack to not contain internal frames - \"AssertionFailure: expected hello to equal `friend`\n" +
         "    actual: darkness\n" +

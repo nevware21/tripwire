@@ -42,6 +42,10 @@ npm install @nevware21/tripwire --save-dev
 The `tripwire` CLI is exposed through the package's `bin` entry, so it is available to npm
 scripts (and `npx`) immediately.
 
+`.ts` test files compile with the project's own `typescript`, the one `ts-node` or `ts-mocha`
+used. TypeScript 7 has no JavaScript API to compile with, so keep 6 or 5 for the test runs. See
+[TypeScript versions](../test-runner.md#typescript-versions).
+
 **Before** (`package.json`):
 
 ```jsonc
@@ -136,6 +140,7 @@ from `@nevware21/tripwire`:
 | `done` callback (`it("x", (done) => ...)`) | ✅ same | Detected by function arity, as in Mocha |
 | `done(err)` / `done.fail(err)` | ✅ same | |
 | Returning a `Promise` / `async` test | ✅ same | |
+| An `async` `describe` callback | ⚠️ different after a long wait | Not waited for: the suite is closed as the callback returns. What it declares after an `await` goes to the run's root, as in Mocha. After waiting on a timer or I/O, it goes there only if that wait ends before the runner has finished loading the test files; after a longer wait it is not run, with no error. Mocha has no such cutoff: a late `it` is missed once the root's tests have started, but a late `describe` can still run if the run has not yet finished the root's suites. Declare every suite before the callback's first `await` |
 | `this.timeout(ms)` | ✅ same | Also settable per run with `--timeout` |
 | `this.slow(ms)` / `this.retries(n)` | ✅ same | |
 | `this.skip()` | ✅ same | In a test or a hook |
@@ -204,7 +209,7 @@ currently accepts **file paths only**: a bare module name fails the run with
 imports the package and pass that path instead.
 
 List-valued flags (`--spec`, `--ignore`, `--grep`/`--fgrep`, `--require`/`--file`,
-`--coverage-reporter`, `--coverage-src`, `--allowed-host`) **add to** the
+`--coverage-reporter`, `--coverage-src`, `--coverage-exclude`, `--browser-arg`, `--allowed-host`) **add to** the
 matching `.tripwirerc` list rather than replacing it; `--reporter` is an exception and replaces
 the file's `reporters`, and `--browser-theme` another, replacing only the parts of `browserTheme`
 it names. See [section 5](#5-mocharc--tripwirerc).
@@ -226,8 +231,8 @@ full list:
 | Flag | Purpose |
 |---|---|
 | `--target <node\|browser\|worker>` | Run the same suite in a browser or Web Worker |
-| `--fail-on-hook` | Fail the run when a lifecycle hook fails -- see [Hook failures](../test-runner.md#hook-failures) |
-| `--coverage`, `--coverage-reporter` | Browser/worker coverage collection and reporting |
+| `--no-fail-on-hook` | Only warn when a lifecycle hook fails, where by default that fails the run as it does under Mocha -- see [Hook failures](../test-runner.md#hook-failures) |
+| `--coverage`, `--coverage-reporter`, `--coverage-dir` | Browser/worker coverage collection and reporting -- see [below](#coverage-nyc-and-merged-reports) for `nyc` |
 | `--trace` | Print each test *and assertion* as it executes |
 | `--show-files` | Print the matched file list before running |
 
@@ -251,7 +256,43 @@ and worker targets build their reporters inside the page/worker and take built-i
 
 Note also that a bare `--` does **not** introduce a passthrough argument list as it does for some
 runners: everything after it is treated as an additional file pattern (useful when a glob starts
-with `-`).
+with `-`). A pattern that matches no file is warned about, so a flag moved behind a `--` shows up as
+`no files matched --the-flag`.
+
+### Node's own flags
+
+Mocha hands a Node flag on its command line to Node. Tripwire does not: `--trace-uncaught`,
+`--expose-gc`, `--max-old-space-size` and `--inspect` all fail with `Unsupported option`.
+
+- **`--trace-uncaught`**: delete it. It has Node say where an error nothing caught was thrown, and
+  tripwire already reports one with its stack and the test it belongs to -- see
+  [Errors nothing catches](../test-runner.md#errors-nothing-catches).
+- **Any other**: give it to Node, either in `NODE_OPTIONS` or by starting the CLI with `node`:
+
+  ```diff
+  - "test": "mocha --expose-gc \"test/**/*.test.js\""
+  + "test": "node --expose-gc ./node_modules/@nevware21/tripwire/bin/tripwire.js \"test/**/*.test.js\""
+  ```
+
+### Coverage: `nyc`, and merged reports
+
+On the `node` target `nyc` wraps `tripwire` as it wrapped `mocha`, and its settings (`include`,
+`exclude`, `report-dir`, `check-coverage`, whether in `.nycrc`, `package.json` or on the command line)
+stay as they are:
+
+```diff
+- "test:node": "nyc ts-mocha -p test/tsconfig.json \"test/**/*.test.ts\"",
++ "test:node": "nyc tripwire -p test/tsconfig.json \"test/**/*.test.ts\"",
+```
+
+- `nyc` still needs `"extension": [".ts"]` to count TypeScript files, as
+  `@istanbuljs/nyc-config-typescript` has. It no longer needs `"require": ["ts-node/register"]`.
+- `--coverage` is for the `browser` and `worker` targets. On `node` it counts nothing, and says so.
+- A browser or worker run writes `coverage/<target>/coverage-final.json` in terms of the source files,
+  so `nyc merge`, or `merge-coverage` from `@nevware21/coverage-tools`, can add it to what `nyc` wrote
+  for `node`. Give two runs of one target, such as an ES5 and an ESNext build, a `--coverage-dir`
+  each, or the second replaces the first -- see
+  [where the coverage goes](../test-runner.md#--coverage-dir-where-the-coverage-goes).
 
 ---
 
@@ -295,7 +336,6 @@ except `browserTheme`, which levels and `--browser-theme` merge part by part. Se
     "slow": 200,
     "retries": 1,
     "bail": false,
-    "failOnHook": true,
     "reporters": ["spec"],
     "ignore": ["**/fixtures/**"]
 }
@@ -344,20 +384,20 @@ Each of these fails the run with `Unsupported option` if left on the command lin
 | `--color`/`--no-color`, `--inline-diffs` | ❌ Not supported | Color follows terminal/TTY detection |
 | `--full-trace` | ❌ Not supported | Test failures already carry their own stack. For a stack from the *runner*, which is otherwise hidden, use `--debug-stack` |
 | `--exit`/`--no-exit` | ❌ Not supported | |
-| `--inspect`, `--node-option` | ❌ Not supported | Invoke node directly: `node --inspect ./node_modules/.bin/tripwire ...` |
+| `--inspect`, `--node-option` | ❌ Not supported | Invoke node directly: `node --inspect ./node_modules/@nevware21/tripwire/bin/tripwire.js ...` |
+| `--trace-uncaught` and Node's other flags | ❌ Not supported | Delete the first, and give the others to Node -- see [section 4](#nodes-own-flags) |
 
 ---
 
 ## 8. Behavior differences worth knowing
 
 1. **Hook failures.** A `before`/`after` hook that throws stops its own suite and no more -- the
-   sibling suites run normally, as they do under Mocha. What differs is how it is *counted*: Mocha
-   reports a broken hook as a failure, while tripwire records it separately on the run summary, so
-   by default the run's exit code still reflects test results alone and the suite's own tests are
-   reported as **skipped** rather than failed. Add
-   [`--fail-on-hook`](../test-runner.md#hook-failures) to get Mocha-like "a broken hook fails the
-   build" behavior (recommended in CI). Note it fails the run without *stopping* it -- every suite
-   still executes, unlike Mocha's `--bail`.
+   sibling suites run normally -- and fails the run, as under Mocha. What differs is how it is
+   *counted*: Mocha adds a broken hook to its failing count, while tripwire lists it on its own,
+   beneath the run's summary, and reports the suite's tests that never ran as **skipped**. A
+   `beforeEach` or `afterEach` that throws fails the test it ran for, and the suite's other tests
+   still run, where Mocha abandons the rest of the suite.
+   [`--no-fail-on-hook`](../test-runner.md#hook-failures) has a broken hook warned of instead.
 2. **Globals are installed by the runner**, not by importing the package. Files loaded outside a
    `tripwire` run (a plain `node file.js`) see no `describe`; import from `@nevware21/tripwire`
    for that case, or `import "@nevware21/tripwire/globals"` to install the bare names. In
@@ -373,6 +413,13 @@ Each of these fails the run with `Unsupported option` if left on the command lin
    surfaced only appears with `--type-check`. Even then, it checks the files the *tsconfig*
    resolves to -- a matched file outside that project runs unchecked. Tripwire warns and names
    those files; `--strict-type-check` fails the run on them instead, which is what you want in CI.
+5. **A promise rejection nothing handles is named, not ignored.** As under Mocha, it does not fail
+   the run or end it. Mocha says nothing of it, while on the `node` target tripwire warns once the
+   run is over, naming up to three with the test or hook that was running when Node reported it --
+   a synchronous test's is reported with a later test that ran with it -- and names one after the run
+   as it happens. To have each one fail the test that was running instead, set
+   `NODE_OPTIONS=--unhandled-rejections=strict`: a mode given to Node is left in charge.
+   See [the warning](../runner-troubleshooting.md#promise-rejections-were-never-handled).
 
 ---
 
@@ -396,7 +443,8 @@ Deterministic order, safe to follow step by step (by a person or an agent):
    [section 2](#typescript-the-global-describeit-names) and
    [Runner Troubleshooting](../runner-troubleshooting.md#typescript-duplicate-global-declarations).
 8. Run the suite. Fix any `Unsupported option: --x` errors reported by step 3.
-9. Add `--fail-on-hook` (or `"failOnHook": true`) to the CI script.
+9. If `nyc` wraps the run, or its output is merged with a browser's, read
+   [Coverage](#coverage-nyc-and-merged-reports) in section 4.
 10. If the project is TypeScript and the CI script type-checks, add `--strict-type-check` too.
     The glob came from Mocha and the tsconfig did not, so any file the two disagree about runs
     unchecked -- this is the step that catches it rather than warning about it. Fix whatever it
@@ -426,7 +474,7 @@ For automated migrations. Every entry is derived from the tables above.
     "--fgrep": "no config field of its own; config files have only the grep array (regex strings)"
   },
   "configPrecedence": {
-    "listValuedFlagsAppendToConfig": ["--spec", "--ignore", "--grep", "--fgrep", "--require", "--file", "--coverage-reporter", "--coverage-src", "--allowed-host"],
+    "listValuedFlagsAppendToConfig": ["--spec", "--ignore", "--grep", "--fgrep", "--require", "--file", "--coverage-reporter", "--coverage-src", "--coverage-exclude", "--browser-arg", "--allowed-host"],
     "replacesConfigList": ["--reporter"],
     "replacesOnlyTheConfigPartsItNames": ["--browser-theme"],
     "configKeysConcatenatedAcrossDirectories": ["grep", "ignore", "spec", "require", "allowedHosts"],
@@ -441,13 +489,24 @@ For automated migrations. Every entry is derived from the tables above.
     "--list-reporters": "--help"
   },
   "flagsRemovedUseGlobInstead": ["--recursive", "--extension"],
-  "flagsUnsupported": ["--parallel", "-j", "--jobs", "--config", "--package", "--ui", "-u", "--reporter-option", "-O", "--forbid-only", "--forbid-pending", "--check-leaks", "--global", "--globals", "--delay", "--dry-run", "--sort", "--async-only", "-A", "--allow-uncaught", "--color", "--no-color", "-c", "--inline-diffs", "--diff", "--no-diff", "--full-trace", "--exit", "--no-exit", "--inspect", "--inspect-brk", "--node-option", "--growl"],
+  "flagsUnsupported": ["--parallel", "-j", "--jobs", "--config", "--package", "--ui", "-u", "--reporter-option", "-O", "--forbid-only", "--forbid-pending", "--check-leaks", "--global", "--globals", "--delay", "--dry-run", "--sort", "--async-only", "-A", "--allow-uncaught", "--color", "--no-color", "-c", "--inline-diffs", "--diff", "--no-diff", "--full-trace", "--exit", "--no-exit", "--inspect", "--inspect-brk", "--node-option", "--growl", "--trace-uncaught", "--expose-gc", "--max-old-space-size"],
   "unsupportedFlagBehavior": "run fails with 'Unsupported option: <flag>' and prints usage",
+  "nodeFlags": {
+    "--trace-uncaught": "delete -- an error nothing catches is reported with its stack and its test",
+    "any other": "node <flag> ./node_modules/@nevware21/tripwire/bin/tripwire.js ..., or NODE_OPTIONS"
+  },
+  "coverage": {
+    "node": "nyc tripwire ... in place of nyc mocha ...; nyc's settings stay as they are, and need \"extension\": [\".ts\"] but no ts-node/register",
+    "browserAndWorker": "--coverage, which writes coverage/<target>/coverage-final.json for a merge with nyc's",
+    "twoRunsOfOneTarget": "give each its own --coverage-dir, or the second replaces the first"
+  },
   "globalsUnchanged": ["describe", "it", "before", "after", "beforeEach", "afterEach", "beforeAll", "afterAll", "suite", "test", "fdescribe", "fit", "xdescribe", "xit", "assert", "expect"],
   "globalsRenamed": { "context": "describe", "specify": "it", "xcontext": "xdescribe", "xspecify": "xit" },
   "reporterNames": ["spec", "dot", "tap", "json", "json-stream", "min", "list", "progress", "landing", "nyan", "doc", "markdown", "xunit", "cargo"],
   "typescript": {
     "transpilesTestFilesItself": true,
+    "compiler": "the project's own typescript package, found from the working directory, on every run (--transpile-only included)",
+    "compilerVersions": { "supported": "4.5 - 6.x", "compilesButDeclarationsNeedSkipLibCheck": "4.0 - 4.4 (Awaited, through @nevware21/ts-async)", "unusable": "7.0 and later -- a native compiler with no JavaScript API; the run stops with 'has no JavaScript API to compile test files with'", "install": "npm install --save-dev typescript@6", "installTypescript5": "npm install --save-dev typescript@5", "typeCheckUnderTypescript6": "under --type-check, TS5107 for each deprecated option until the tsconfig sets ignoreDeprecations: 6.0" },
     "dropDependencies": ["ts-node/register", "ts-mocha"],
     "projectFlag": "--project",
     "typeCheckFlag": "--type-check",
@@ -502,9 +561,12 @@ For automated migrations. Every entry is derived from the tables above.
     "doNotUse": "--file / --require preloads: on the node target they run before the globals are installed and before the root suite exists, so a hook there fails to load (browser/worker load preloads after the globals exist, but a hook there breaks under --target node)"
   },
   "behaviorDifferences": [
-    "hook failures are non-fatal unless --fail-on-hook is set",
+    "a failed before/after hook fails the run, as in Mocha, but is listed on its own rather than added to the failing count, and its suite's tests that never ran are skipped; --no-fail-on-hook only warns of it",
+    "a failed beforeEach/afterEach fails the test it ran for and the suite goes on, where Mocha abandons the rest of the suite",
+    "what an async describe callback declares after a timer or I/O wait that outlasts the loading of the test files is not run, with no error, where Mocha can still run a late describe if its run has not yet finished the root's suites -- declare every suite before the callback's first await",
     "--target worker means Web Worker, not parallel worker processes",
     "type checking of .ts test files is opt-in via --type-check",
+    "a promise rejection nothing handles does not fail or end the run, as in Mocha, but on the node target the run warns of it once it is over, naming up to three with the test or hook that was running when Node reported it (a synchronous test's is reported with a later test that ran with it), and names one after the run as it happens; an --unhandled-rejections mode given to Node is left in charge, and NODE_OPTIONS=--unhandled-rejections=strict makes each one fail the test that was running",
     "--type-check covers the tsconfig project, not the run's glob -- use --strict-type-check to fail on the difference",
     "a failing run prints its message and hints, not a stack trace -- pass --debug-stack (or set TRIPWIRE_DEBUG_STACK=1) for the runner's own stack",
     "'--' starts additional file patterns, it is not a passthrough separator",

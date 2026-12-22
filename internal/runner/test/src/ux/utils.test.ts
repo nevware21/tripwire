@@ -9,7 +9,7 @@
 import { assert } from "@nevware21/tripwire";
 import {
     _setDurationText, _setNodeHidden, _setStatusClass, _stickToBottom, _wasAtBottom,
-    createRerunButton, formatCount, formatDuration, getStatusMarker, resolveUrl, safeToString
+    createRerunButton, formatCount, formatDuration, getStatusMarker, isOwnMessage, OWN_ORIGIN, resolveUrl, safeToString
 } from "../../../src/ux/browser/ui/utils";
 
 /**
@@ -124,6 +124,35 @@ describe("ux utils", () => {
             _withGlobal("location", { href: PAGE }, () => {
                 assert.equal(resolveUrl("https://example.com/x?y=1"), "https://example.com/x?y=1");
             });
+        });
+    });
+
+    describe("isOwnMessage", () => {
+        const ORIGIN = "http://localhost:4321";
+        const frame = {};
+
+        it("should hear the window it is asked about, on the page's own origin", () => {
+            _withGlobal("location", { href: ORIGIN + "/__tripwire__/browser", origin: ORIGIN }, () => {
+                assert.isTrue(isOwnMessage({ source: frame, origin: ORIGIN } as any, frame));
+            });
+        });
+
+        it("should not hear another window, another origin, no window, or any message when the page's origin is unknown", () => {
+            _withGlobal("location", { href: ORIGIN + "/__tripwire__/browser", origin: ORIGIN }, () => {
+                assert.isFalse(isOwnMessage({ source: {}, origin: ORIGIN } as any, frame), "another window");
+                assert.isFalse(isOwnMessage({ source: frame, origin: "https://attacker.example" } as any, frame), "another site's page");
+                assert.isFalse(isOwnMessage({ source: frame, origin: "http://localhost:4322" } as any, frame), "another port");
+                assert.isFalse(isOwnMessage({ source: null, origin: ORIGIN } as any, null), "no window at all");
+                assert.isFalse(isOwnMessage(null, frame), "no message");
+            });
+
+            _withGlobal("location", undefined, () => {
+                assert.isFalse(isOwnMessage({ source: frame, origin: undefined } as any, frame), "with no origin to compare");
+            });
+        });
+
+        it("should post to the sender's own origin alone", () => {
+            assert.equal(OWN_ORIGIN, "/");
         });
     });
 

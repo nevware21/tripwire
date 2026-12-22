@@ -1689,8 +1689,8 @@ describe("runner", function () {
      * a progress bar stuck short of 100%) and the run still exited 0.
      *
      * It now stops only the suite whose own setup failed, and the run carries on: one suite's
-     * setup/teardown says nothing about the next one's. Promoting a hook failure to a failed *run*
-     * is `--fail-on-hook`'s job and reads the summary; `--bail` is about test failures and does not
+     * setup/teardown says nothing about the next one's. Failing the *run* on a hook failure is the
+     * CLI's to do, from the summary (`--fail-on-hook`); `--bail` is about test failures and does not
      * look at hooks at all. The one thing that still stops the run here is a listener that aborts
      * from the Hook event, which reaches the same `suiteResult.aborted` propagation an aborted test
      * uses -- covered by the last two cases below.

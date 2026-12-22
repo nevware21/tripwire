@@ -126,8 +126,8 @@ npx tripwire --target browser --open-browser "test/**/*.test.ts"
 
 ![The interactive runner page after a run, with one failure](images/tour/browser-runner.png)
 
-A failure shows its message once, the values it compared, and the rest of the error folded under
-**Details**:
+A failure shows its message once, the values it compared, and what the assertion was doing folded
+under **Details**:
 
 ![A failed test, with its expected and actual values](images/tour/browser-failure.png)
 

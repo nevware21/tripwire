@@ -98,7 +98,7 @@ The documentation site includes:
 - [Runner Troubleshooting](https://nevware21.github.io/tripwire/runner-troubleshooting.html) - Known issues and fixes, including opting in to the global `describe`/`it` names and the `@types/mocha`, `@types/jest` and `@types/jasmine` global type clash
 - Detailed guides for specific features (like change/increase/decrease assertions)
 - [Expression Adapter Guide](https://nevware21.github.io/tripwire/expression-adapter.html) - Creating custom assertions using expressions
-- [Test Runner, CLI & Configuration Guide](https://nevware21.github.io/tripwire/test-runner.html) - The `tripwire` CLI, `.tripwirerc` config files, running against node/browser/worker targets, file discovery, and [hook failures](https://nevware21.github.io/tripwire/test-runner.html#hook-failures) (`--fail-on-hook`)
+- [Test Runner, CLI & Configuration Guide](https://nevware21.github.io/tripwire/test-runner.html) - The `tripwire` CLI, `.tripwirerc` config files, running against node/browser/worker targets, file discovery, and [hook failures](https://nevware21.github.io/tripwire/test-runner.html#hook-failures) (`--no-fail-on-hook`)
 - [Test Reporters](https://nevware21.github.io/tripwire/reporters.html) - The 14 built-in test-result reporters with sample output for each, selecting and combining them, and per-reporter options
 - [Test Execution Flow](https://nevware21.github.io/tripwire/test-execution-flow.html) - How suites, tests and hooks execute, promise creation, timeouts, hook failure handling, and runner metrics
 - [Test Suite API](core/src/suite/README.md) - The `describe`/`it`/hook definition API (Mocha, Jasmine and TDD styles, `.only`/`.skip`, filters, deterministic test IDs)
@@ -212,6 +212,8 @@ As of the initial version not all functions are yet implemented
 ## Browser Support
 
 General support is currently set to ES5 supported runtimes and higher.
+
+The `tripwire` CLI is the exception: it needs Node.js 18 or later, and is tested on 18, 20, 22 and 24. The package's `engines` field does not say so, because the library itself -- the assertions and the `describe`/`it` API -- still runs on older versions.
 
 This module uses [@nevware21/ts-utils](https://github.com/nevware21/ts-utils) to provide some of it core functionality which includes internal polyfills to provide support on older browsers.
 
