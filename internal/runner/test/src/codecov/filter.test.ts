@@ -6,6 +6,7 @@
  * Licensed under the MIT license.
  */
 
+import * as path from "path";
 import { assert } from "@nevware21/tripwire";
 import { DefaultCoverageFilter } from "../../../src/codecov/filter";
 
@@ -51,6 +52,20 @@ describe("codecov DefaultCoverageFilter", () => {
         it("accepts everything outside node_modules when no working directory is given", () => {
             assert.isTrue(filter.isInScope("/anywhere/src/a.ts", ""));
             assert.isFalse(filter.isInScope("/anywhere/node_modules/dep/index.js", ""));
+        });
+
+        it("leaves out what the globs it is given match", () => {
+            const root = path.resolve("project");
+            const excluding = new DefaultCoverageFilter([ "src/polyfills/**", "./src/*.gen.ts" ]);
+
+            assert.isTrue(excluding.isInScope(path.join(root, "src", "a.ts"), root));
+            assert.isFalse(excluding.isInScope(path.join(root, "src", "polyfills", "deep", "b.ts"), root));
+            assert.isFalse(excluding.isInScope(path.join(root, "src", "c.gen.ts"), root));
+
+            const coverage: any = {};
+            coverage[path.join(root, "src", "a.ts")] = { a: 1 };
+            coverage[path.join(root, "src", "c.gen.ts")] = { c: 1 };
+            assert.deepEqual(Object.keys(excluding.filter(coverage, root)), [ path.join(root, "src", "a.ts") ]);
         });
     });
 

@@ -22,6 +22,10 @@ Install the package (the `tripwire` CLI is exposed via its `bin` entry, so it wo
 npm install @nevware21/tripwire --save-dev
 ```
 
+The CLI needs Node.js 18 or later, and is tested on 18, 20, 22 and 24. The package's `engines` field
+does not say so, because the library itself -- the assertions and the `describe`/`it` API -- still
+runs on older versions, and in ES5 browsers.
+
 Run all test files matching a glob against the default (`node`) target:
 
 ```bash
@@ -40,6 +44,23 @@ reporter names):
 ```bash
 npx tripwire --help
 ```
+
+### TypeScript versions
+
+Every run compiles its `.ts` files with the `typescript` package the project has installed, found
+from the working directory or a folder above it. This includes `--transpile-only`, the default. Tripwire brings no
+TypeScript of its own, so a TypeScript project needs one:
+
+```bash
+npm install --save-dev typescript@6    # or typescript@5
+```
+
+| TypeScript | |
+|---|---|
+| 6.x | Supported. Under `--type-check`, 6.0 reports each option it deprecated (`"moduleResolution": "node"` among them) as error `TS5107`, until the tsconfig moves off it or sets `"ignoreDeprecations": "6.0"`. |
+| 4.5 -- 5.x | Supported. |
+| 4.0 -- 4.4 | Compiles and runs the tests. A check of tripwire's own declarations, which is `tsc` without `skipLibCheck`, reports `Cannot find name 'Awaited'`: they use it through `@nevware21/ts-async`, and it arrived in 4.5. |
+| 7.0 and later | Not usable. TypeScript 7 is a native compiler with no JavaScript API to compile with, so the run stops with [`has no JavaScript API to compile test files with`](runner-troubleshooting.md#has-no-javascript-api-to-compile-test-files-with). A bare `npm install typescript` now installs 7, so install `typescript@6` or `typescript@5` for the test runs. |
 
 ## Test Targets
 
@@ -66,6 +87,39 @@ in every theme -- light, dark, low light and color-blind safe, at any zoom from 
 which `--browser-theme` picks and the page's own Appearance panel changes: see
 [Themes and accessibility](#themes-and-accessibility).
 
+### Modules in the browser and the worker
+
+The `browser` and `worker` targets give the page the modules a test file requires, found as Node finds
+them, and what a package says is its file for a browser in place of the one Node would load: the
+`"browser"` condition of its `exports`, or its `"browser"` field, read as webpack, rollup and browserify
+read them. Every module is served as a script, so a browser file that is an ES module is passed over for
+the script build the package gives a CDN (`jsdelivr`, `unpkg`), or else for the file Node loads.
+
+- **Node's own modules** (`fs`, `path`, `child_process`, ...) are not there. Requiring one throws
+  `Cannot find module 'fs' ...`, with the code `MODULE_NOT_FOUND`, when that `require` is reached, so
+  one that is guarded (`try { require("fs") } catch (e) {}`, or behind a check of where the code runs)
+  does no harm. A package of the same name that the project has installed stands in for one (`events`,
+  `util`, `buffer`), and `os` has a small stand-in of the runner's.
+- **A module that is not installed**, and a native addon (`.node`), fail in the same way, when they are
+  reached.
+- **`process`** is a small stand-in, with `env`, `argv`, `versions`, `platform`, `cwd()` and
+  `nextTick()`. It is a global, as it is in Node: a test may replace it, change it or delete it, and the
+  code under test sees what the test left.
+
+### When the page cannot finish
+
+A `puppeteer` run ends on its own, with the reason and the test that was running, when its page can no
+longer report a result:
+
+- it gives no sign of life for `--browser-no-activity-timeout` (30 seconds unless set): code that never
+  returns, such as an endless loop, keeps a test's own timeout from ending it,
+- it was reloaded, or left for another address: `location.reload()`, a form's `submit()` or a link's
+  `click()` in a test takes the tests with it,
+- it crashed, or it or Chrome was closed.
+
+A dialog a test opens (`alert()`, `confirm()`) is dismissed, with a warning, as there is nobody to answer
+it. A test that only waits, however long, is not taken for one that is stuck.
+
 ### The interactive page
 
 `open` and `manual` launches serve a page from which you run and re-run tests without restarting
@@ -84,6 +138,19 @@ menu sit at the top right, beside the title, and the controls below them are, le
 | **Failed only** | Hides passing and skipped results, and says above the results how many it is hiding. A test that is running stays visible until it passes; a suite stays visible while anything inside it does. The failed count in the run summary turns it on and off too. |
 | **Run** | Runs the staged scope. The status line reports progress, the run summary beside it counts the passed, failed and skipped tests as they finish (and adds the run's duration once it ends), and the assertion count updates live. While a run is going the button is **Stop**, which ends the run on either target: each suite and test it has yet to start is skipped -- it never ran, so it is not a failure -- while the after hooks of what had started still run. Once a run is over it reads **Run Again**, and the status line says the run's totals. Tests that cannot be loaded at all -- a module that throws as it loads -- are reported there too, with the error in the Runner Log. The icon at the end of the status line clears the results. |
 
+On the browser target, the run the page starts by itself -- as it opens, and after a reload -- waits
+while the page is hidden: in a tab behind another, or in a window that is minimized or covered, as
+one that `open` starts behind the terminal often is. A browser runs a hidden page's timers about once
+a second, so a test that waits on a few of them in a row would time out. The status line says that
+the run starts once the page is shown, and **Run** starts it at once. A run the page was hidden during
+is noted in the **Runner Log** as it ends. The worker target's timers are not slowed, and puppeteer
+starts its browser without that throttling, so neither waits.
+
+Add `?hold=1` to the page's address (`/__tripwire__/browser?hold=1`) and, on either target, it starts
+no run by itself until you choose **Run**: the status line says it is ready, so you can choose a
+scope, or see the page as it is before any result, first. A reload before then waits as well; once
+you have chosen **Run**, the page starts its runs by itself again.
+
 When the window is too narrow for a row, its controls fold into the **⋮** menu rather than the row
 wrapping: **Failed only** from the Scope row, and **Target** from the title row. Each comes back as
 the window widens. In the menu they work as they do on the page -- **Failed only** as a ticked
@@ -94,8 +161,8 @@ the compact layout of a phone, a small window or a page zoomed past what its win
 they scroll away with the results rather than take a third of the screen. Below them: the results
 tree and a collapsible **Runner Log** panel, which shows the reporter's output in the colours the
 CLI's terminal shows it in. Each suite says how many of its tests passed, failed and were skipped; a
-failed assertion shows its message with the expected and actual values it compared, and the rest of
-its description folded under **Details**. Every suite and test row in the results has a **run
+failed assertion shows its message with the expected and actual values it compared, and what it was
+doing -- the chain it ran and the rest of the error's `props` -- folded under **Details**. Every suite and test row in the results has a **run
 again** control that scopes the page to that node and runs it immediately -- the quickest way to
 iterate on one failing test. To get back, use the **✕** in the Scope box.
 
@@ -151,10 +218,15 @@ come from another site's page that has pointed its own name at this machine (DNS
 could otherwise read every file the server serves, so a page reached by one does not load, and the
 runner prints the name to allow. A POST -- a run's result and log lines, and a choice -- must also be
 JSON, which another site's page cannot send without the browser first asking the server (it never
-agrees), and one that says which page sent it must come from a page the server served. A page
-reached through a tunnel, a port forwarder or a
-container's service name is reached by a name the server cannot know: name it with `--allowed-host`
-(eg. `--allowed-host tests`, or `--allowed-host .app.github.dev` for every name in that domain). See
+agrees), and one that says which page sent it must come from a page the server served: one reached
+by the name the POST was sent to, or by a name the run allows. The runner's page and its test frame
+hear each other alone, on the page's origin, so another site's page that frames either can neither
+start nor stop a run through it, nor read the results. The runner's page still starts its own run as
+it opens, framed or not, and still runs inside a frame, such as an IDE's browser. A page reached through a tunnel, a port forwarder or a container's service name is
+reached by a name the server cannot know: name it with `--allowed-host` (eg. `--allowed-host tests`,
+or the forwarded name itself, `--allowed-host box-4000.app.github.dev`; `.app.github.dev` allows
+every name in that domain, other people's forwarded pages among them), which also lets the page post
+when the forwarder passes its requests on as sent to `localhost`. See
 [A page reached by another name is refused](runner-troubleshooting.md#a-page-reached-by-another-name-is-refused).
 
 ## CLI Reference
@@ -167,15 +239,23 @@ Every option below can also be set as a default in a `.tripwirerc` config file -
 [Config Files](#config-files-tripwirerc). For a single-valued setting, an explicit CLI flag
 replaces whatever the config file set. For a **list-valued** setting -- the positional globs and
 `--spec`, `--ignore`, `--grep`/`--fgrep`, `--file`/`--require`, `--coverage-reporter`,
-`--coverage-src` and `--allowed-host` -- a CLI value is **appended** to the config file's list rather than replacing
+`--coverage-src`, `--coverage-exclude`, `--browser-arg` and `--allowed-host` -- a CLI value is **appended** to the config file's list rather than replacing
 it. The exceptions are `--reporter`, which replaces the config file's `reporters` list (see
 [Reporters](#reporters) for why), and `--browser-theme`, which replaces only the parts of the
 config file's `browserTheme` it names.
 
 Every value-taking long flag also accepts the `--flag=value` spelling (`--timeout=5000`). A bare
 `--` ends option parsing: everything after it is taken as a file glob, even when it starts with
-`-`. Running `tripwire` with no arguments at all, or with `help` (or `-h`/`--help`) as any
-argument before a `--`, prints the help text and exits 0.
+`-`. Running `tripwire` with `help` (or `-h`/`--help`) as any argument before a `--` prints the help
+text and exits 0. With no arguments at all it runs the test files the config file's `spec` names, as
+`mocha` runs its `.mocharc`'s, and prints the help text when there is none.
+
+A pattern that matches no file fails the run when no other does either. When others do, the run goes
+on, and warns of it:
+
+```
+Warning: no files matched tset/**/*.test.ts -- patterns are resolved relative to /home/me/project
+```
 
 ### Project / target
 
@@ -186,6 +266,8 @@ argument before a `--`, prints the help text and exits 0.
 | `--browser-launch <mode[:style]>` | Browser launch mode + optional style for `browser`/`worker` targets. See [Test Targets](#test-targets). |
 | `--browser-style <classic\|slate>` | Browser UI style for interactive sessions. Default: `classic`. |
 | `--browser-theme <list>` | How the interactive page opens: a comma separated list of a color scheme (`system`, `light`, `dark`, or `dim` for low light), a color vision setting (`standard`, `colorblind`) and a zoom, as a whole percentage from `50%` to `300%` (the `%` may be left off), eg. `dim,colorblind,125%`. Replaces only the parts of the config file's `browserTheme` it names. See [Themes and accessibility](#themes-and-accessibility). |
+| `--browser-arg <flag>` | A flag to start Chrome with for a `puppeteer` launch, after the runner's own: `--browser-arg=--lang=de`, `--browser-arg=--js-flags=--expose-gc`. Repeatable, one flag each. Chrome reads the last of two values for the same flag. `open` and `manual` launches use a browser of yours, and ignore it. |
+| `--browser-no-activity-timeout <ms>` | Fail a `puppeteer` run whose page gives no sign of life for this long: one stuck in an endless loop, which no test's own timeout can end. Default: `30000`. `0` is no limit. A page that waits, however long, is alive. See [when the page cannot finish](#when-the-page-cannot-finish). |
 | `--open-browser` | Alias for `--browser-launch open`. |
 | `--manual-browser` | Alias for `--browser-launch manual`. |
 | `--ux-provider <module>` | Custom browser UX provider module, overriding the built-in one. |
@@ -233,6 +315,27 @@ for separately -- but it is *not* a second parse, a second compile, or a `tsc` c
 Measured on this repo's own suite, `--type-check` moves work from the compile phase to the prep
 phase and lands within noise of the transpile-only total on every target.
 
+#### What the tests are compiled to
+
+Test files, and the sources they import, are compiled with the project's own options on every target,
+and so to the `target` the tsconfig names: an ES5 project's tests run as ES5 in the browser too. With no
+`target`, or no tsconfig, that is `ES2018`. The config file's `tsconfig` object comes over the
+project's: it takes what a `tsconfig.json` has inside `"compilerOptions"`, so that `{ "target": "ES5" }`
+compiles one run to ES5 without a tsconfig of its own.
+
+A few options are the runner's, whatever the project says. Modules are always CommonJS, which is how
+every target loads them, so `verbatimModuleSyntax` does not apply; `moduleResolution` stays the
+project's, be it `node`, `bundler` or `nodenext`. What only says where a build writes its output, or
+how it is chained to others (`outDir`, `rootDir`, `declaration`, `composite`, `incremental`,
+`noEmit`, ...), does not apply, as nothing is written. `esModuleInterop` and `skipLibCheck` are on
+unless the project turns them off.
+
+A failure's stack names the lines of the test file as it was written, on every target. The exception is
+a file `nyc` counts the coverage of, whose lines are those of the instrumented code. A syntax error is
+reported as Node reports one, with its line in the file as it was written, on every target: in a
+puppeteer run of the browser or the worker, the CLI finds it in the modules the page was served, as the
+page can say only that a module it needed is not there.
+
 #### Compile caching
 
 Running the same tests again over an unchanged tree does not compile or type-check anything a second
@@ -252,13 +355,16 @@ the machine's, keeps no cache there at all). Nothing is ever written into the pr
 of it can be committed or published by accident, and deleting the directory is always safe -- the
 next run simply rebuilds it. It also does not grow without bound: an edit orphans the
 previous run's whole emit set, so entries that nothing has read for a week are removed, by a sweep
-that runs at most once a day.
+that runs at most once a day, and so is what a run-scoped check kept for a glob no longer run.
 
 **`--emit-cache` (on by default)** records the identity of the whole program: every source file it
 used, the roots it was built from, the compiler version, its options, and the lock files that decide
 how imports resolve. If all of that is unchanged, the compiled output from last time is still
 correct, and so is last time's verdict on the types -- so a `--type-check` run whose recorded inputs
-still match does not build or check a program at all. Verifying the inputs costs about 50 ms.
+still match does not build or check a program at all. Verifying the inputs costs about 25 ms on the
+runner's own suite: the project's own files are read and compared, while a file inside
+`node_modules` -- a dependency's, or one of TypeScript's own libs -- is taken as unchanged while its
+size and times are, since only an install changes one. A large `@types` tree therefore adds little.
 
 Any change to any input turns the whole cache over at once. That is deliberately coarse: a
 whole-program emit can inline a `const enum` member from another file, or elide an import whose
@@ -341,7 +447,8 @@ This applies to the **node target only**; browser and worker runs always check t
 
 That last sentence is why it is not the default: it narrows what a green run proves. Use it when a
 project's tsconfig deliberately covers much more than one run executes -- a combined node, browser
-and worker test project, say.
+and worker test project, say. Each set of files keeps its own [compile cache](#compile-caching), so
+runs that alternate between two globs each reuse their own.
 
 Either way, a matched file the project does **not** contain is still reported as unchecked, and
 still fails the run under `--strict-type-check`, so a mistyped `--project` cannot pass silently.
@@ -393,11 +500,24 @@ something `--type-check` ever claimed to cover.
 > `browser`/`worker` -- `--type-check --target browser` reported scope but never a type error,
 > so a file with a real type error could run green. Fixed in 0.2.0.
 
+#### The compile provider
+
+The runner compiles TypeScript through an `ICompileProvider`, an interface `@nevware21/tripwire`
+exports along with `ICompileHookOptions`. A provider has `compile`, `transpile` and `registerHook`;
+the last installs the hook a node run loads its test files through. Its fifth argument, an
+`ICompileHookOptions`, carries what the flags above decide: the files the run matched
+(`scopeFiles`), `--type-check-scope`, `--isolated-transpile`, `--emit-cache` and `--incremental`. A
+provider for another compiler (esbuild, swc, babel) is therefore given the same inputs as the
+built-in TypeScript one. Every field is optional, and a provider that ignores the argument still
+works, doing more work than it needs to.
+
+The CLI always uses the built-in provider: there is no flag or config field to choose another yet.
+
 ### Selecting/filtering tests
 
 | Flag | Description |
 |---|---|
-| `<glob...>` (positional) | One or more file globs to match test files. At least one is required, from the command line or a config file's `spec` list (with no arguments at all the CLI prints help instead). Added to any config-file `spec` patterns. |
+| `<glob...>` (positional) | One or more file globs to match test files. At least one is required, from the command line or a config file's `spec` list. Added to any config-file `spec` patterns. |
 | `--spec <glob>` | Adds an additional glob pattern (Mocha-style, equivalent to a positional arg). |
 | `--ignore <glob>` | Exclude files matching glob. Repeatable; added to the config file's `ignore` list. |
 | `--grep <pattern>`, `-g` | Only run tests whose title matches the regex (case-insensitive). Repeatable; added to the config file's `grep` list. |
@@ -418,6 +538,13 @@ No tests matched --grep zzz-no-such-test. Check the pattern, or drop it to run t
 ```
 
 A typo'd pattern in CI fails the build instead of reporting a green run of nothing.
+
+The title a pattern is matched against is the test's full title: its suites' titles and its own,
+joined by spaces, from the outermost `describe` in (`math addition adds two numbers`). It is the
+same on every target, so an anchored pattern such as `--grep "^math addition"` selects the same
+tests on `node`, `browser` and `worker`. It is also the title the reporters print, so one copied out
+of `list` or `tap` output selects the test it came from -- see
+[Titles and totals](reporters.md#titles-and-totals).
 
 #### Which directories are searched
 
@@ -452,10 +579,58 @@ Only exact directory names count, so a `build-es5/` or `dist-esm/` is never skip
 | `--timeout <ms>`, `-t` | Per-test/hook timeout. `0` disables it. |
 | `--retries <count>` | Retry count for failing tests. |
 | `--bail`, `-b` | Stop the run after the first test failure. |
-| `--fail-on-hook` / `--no-fail-on-hook` | Fail the run when a lifecycle hook (`before`/`beforeEach`/`afterEach`/`after`) fails or times out, even if every test itself passed: each failing hook is reported and the process exits non-zero. Off by default, where a failing hook is only summarized as a warning line. See [Hook failures](#hook-failures). |
+| `--fail-on-hook` / `--no-fail-on-hook` | Whether a lifecycle hook (`before`/`beforeEach`/`afterEach`/`after`) that fails or times out fails the run, even if every test itself passed: each failing hook is reported and the process exits non-zero. Default: on. With `--no-fail-on-hook` a failing hook is only summarized as a warning line. See [Hook failures](#hook-failures). |
 | `--trace` | Print each test and assertion as it executes (verbose). |
-| `--watch` | Keep running after the first run and re-run automatically on change, until interrupted (Ctrl+C). Watches the resolved test files -- for the `node` target, also everything they transitively `require`. Applies to `node` and to `browser`/`worker` with `--browser-launch puppeteer` (the default); no effect on `open`/`manual` launches, which already reload on change from the page's own toggle. `--type-check` applies on every iteration; on `browser`/`worker` a compile or type error is printed and the loop keeps watching, so fixing the file re-runs the suite. |
+| `--watch` | Keep running after the first run and re-run automatically on change, until interrupted (Ctrl+C). Watches the resolved test files -- for the `node` target, also everything they transitively `require`. Applies to `node` and to `browser`/`worker` with `--browser-launch puppeteer` (the default); no effect on `open`/`manual` launches, which already reload on change from the page's own toggle. `--type-check` applies on every iteration. A type error, or a file that throws as it loads, is printed and the loop keeps watching, so fixing the file re-runs the suite -- on `node`, whether it is the test file or one it imports. A mistake in the command itself, such as a pattern that matches nothing, ends it. |
 | `--reporter <name>` | Test-result reporter to use. Repeatable/comma-separated for multiple at once. Also takes a **custom reporter module** -- a path (`./mine.js`), a scoped package, or `module:<package>` for a bare package name (`node` target only). See [Reporters](#reporters). Default: `spec`. |
+
+**Promise rejections nothing handles** (`node` target). As in Mocha, they do not fail the run, and
+they do not end it. Once the run is over, tripwire warns how many there were and names up to three,
+each with the test or hook that was running when Node reported it, or that had just ended (`after`).
+That is not always the test that made it: Node reports a rejection only once the code that is
+running has nothing left to do without waiting, and tests that do not wait run one after another, so
+a rejection a synchronous test makes is reported with the last of the tests that ran with it. One a
+`--require` preload or a test file leaves as it loads -- an `async` describe's -- is named as reported
+`before the tests started`, and is named even when a test file then fails to load. A rejection that
+is handled before the run ends is not counted, and one after the run is over is named as it happens,
+without changing the result. An `--unhandled-rejections` mode given to Node is left
+in charge: with `NODE_OPTIONS=--unhandled-rejections=strict` Node throws each one, which then fails
+the test that was running, as any [error nothing catches](#errors-nothing-catches) does.
+
+```
+2 promise rejections were never handled -- as in Mocha, the run does not fail on them; NODE_OPTIONS=--unhandled-rejections=strict makes each one a failure
+  Error: connection reset  (reported during api > retries a failed request)
+  closed  (reported after api > closes the socket)
+```
+
+#### Errors nothing catches
+
+An error that a timer's callback or an event's listener throws reaches no `try` of the test's, nor its
+promise. On every target it fails the test, or the hook, that is running, as in Mocha, and the run goes
+on with the next:
+
+```
+  1) closes
+     Uncaught error: read after close
+         at Timeout._onTimeout (/home/me/project/test/socket.test.ts:5:19)
+```
+
+One that comes while no test is running -- as the test files load, or from what a test that has ended
+left behind -- belongs to none. It is listed beneath the run's summary with the test it came after, and
+fails the run:
+
+```
+  Uncaught errors (1 error):
+
+  1) after socket > closes
+     read after close
+         at Timeout._onTimeout (/home/me/project/test/socket.test.ts:5:19)
+
+Run failed: 1 error that nothing caught, thrown while no test was running.
+```
+
+A test that expects such an error replaces the page's `window.onerror` (or Node's
+`process.on("uncaughtException")` listeners), as it would in Mocha, and puts it back.
 
 ### Coverage (browser/worker)
 
@@ -466,6 +641,8 @@ Only exact directory names count, so a `build-es5/` or `dist-esm/` is never skip
 | `--erased-coverage-mode <zero\|full\|ignore>` | How to report a source file whose content is fully erased by TypeScript (a pure `interface`/type-only file). `zero` (default) reports it as computed/0%; `full` reports 100%; `ignore` omits it from the report. |
 | `--coverage-reporter <name>` | `nyc` reporter for tripwire's own coverage summary (eg. `text`, `html`, `lcov`). Repeatable/comma-separated. Default: `text`. |
 | `--coverage-src <glob>` | Where this project's own sources live, so files **no test imported** are still counted. Repeatable/comma-separated. Default: `src/**/*.ts`. Set this if your sources are not under `src/` — see the note below. |
+| `--coverage-exclude <glob>` | Source files the browser/worker coverage leaves out, relative to the working directory, as Karma's `coverageOptions.exclude` did: they run, but are neither instrumented nor reported. Repeatable/comma-separated. It does not choose which test files run: that is `--ignore`. |
+| `--coverage-dir <path>` | Folder the browser/worker coverage is written under, with a folder per target in it. Default: `coverage`, as in `coverage/browser/coverage-final.json`. See [where the coverage goes](#--coverage-dir-where-the-coverage-goes). |
 | `--source-maps` / `--no-source-maps` | Generate per-module source maps for browser/worker so DevTools can show/step through real `.ts` source. Adds processing time; off by default, and this flag is ignored for a `puppeteer` launch (nobody's DevTools is attached). `--coverage` always generates maps, on every launch mode, because the coverage report needs them to attribute lines back to the `.ts` source. |
 
 ### Server / serving
@@ -578,8 +755,8 @@ combines with the file depends on the kind of setting:
 - **Single-valued** settings (`timeout`, `target`, `typeCheck`, ...): the CLI flag replaces the
   config value.
 - **List-valued** settings (`spec`, `ignore`, `grep`, `require`, `coverageReporters`,
-  `coverageSrc`, `allowedHosts`): the CLI value is **appended** to the config file's list. There is no CLI way
-  to drop an entry a config file added.
+  `coverageSrc`, `coverageExclude`, `browserArgs`, `allowedHosts`): the CLI value is **appended** to the
+  config file's list. There is no CLI way to drop an entry a config file added.
 - `reporters`/`reporter` is an exception: a CLI `--reporter` *replaces* the file's list rather
   than appending to it (see [Reporters](#reporters) below for why).
 - `browserTheme` is the other: `--browser-theme` replaces only the parts it names (the color
@@ -619,10 +796,10 @@ The home directory is searched for a smaller set, and the **first** one found is
 `~/.config/tripwire/tripwire.config.js`. A `.cjs` file or a `~/tripwire.config.*` is not read
 from the home directory.
 
-JSON files may use JSONC-style `// line comments`. `.js`/`.cjs` files must export the config
-object via `module.exports`. An extension-less `.tripwirerc` is parsed as JSON when its content
-starts with `{` (or `[`); otherwise it is loaded as JavaScript via `require()`, so it may also be
-written as a CommonJS module.
+JSON files may use JSONC-style `// line` and `/* block */` comments, before the opening brace too.
+`.js`/`.cjs` files must export the config object via `module.exports`. An extension-less
+`.tripwirerc` is parsed as JSON when its content, after any comments, starts with `{` (or `[`);
+otherwise it is loaded as JavaScript via `require()`, so it may also be written as a CommonJS module.
 
 ### Example
 
@@ -649,9 +826,11 @@ All fields are optional; every default matches the CLI defaults documented above
 | `browserLaunch` | `"puppeteer" \| "open" \| "manual"` | Default browser launch mode. |
 | `browserStyle` | `"classic" \| "slate"` | Default browser UI style, in any case. Left unset (`undefined`, `null` or `""`), a farther config file's -- or `classic` -- holds; any other value fails the run, naming the config file it is in. |
 | `browserTheme` | `string \| string[] \| IBrowserUiTheme` | How the interactive page opens, in the words `--browser-theme` takes: `"dim,colorblind,125%"` or `["dim", "colorblind", "125%"]`, or from a JavaScript config `{ scheme: "dim", vision: "colorblind", zoom: 125 }`. A nearer config file replaces only the parts it names, and one that leaves it unset (`undefined`, `null` or `""`) keeps the farther one's. An entry of a list left unset is no value. An unknown word, a zoom outside 50% to 300%, two different words for the same part, a part or list entry that is not a string (a zoom may be a number), or an object that is not a plain one, is an error, naming the config file it is in. |
+| `browserArgs` | `string \| string[]` | Flags to start Chrome with for a `puppeteer` launch, after the runner's own: `["--lang=de"]`. CLI `--browser-arg` flags are appended. |
+| `browserNoActivityTimeout` | `number` | How long (ms) a `puppeteer` run's page may give no sign of life before the run fails. Default: `30000`. `0` is no limit. See CLI table. |
 | `uxProvider` | `string` | Browser UX provider module name. |
 | `project` | `string` | Path to the TypeScript project file. |
-| `tsconfig` | `string \| object` | As a string: an alternate way to set `project` from config (still loses to an explicit CLI `--project`). As an object: compiler-option overrides layered on top of whichever project loads, applied even when `project` came from the CLI. |
+| `tsconfig` | `string \| object` | As a string: an alternate way to set `project` from config (still loses to an explicit CLI `--project`). As an object: what a `tsconfig.json` has inside `"compilerOptions"` (`{ "target": "ES2022" }`), layered on top of whichever project loads on every target, even when `project` came from the CLI. See [what the tests are compiled to](#what-the-tests-are-compiled-to). |
 | `typeCheck` | `boolean` | Report TypeScript type errors and fail the run on any. Default: `false` (transpile-only). Set this to make type-checking a project's default and override it per-run with `--transpile-only`; any CLI flag wins over this value. |
 | `strictTypeCheck` | `boolean` | Fail the run when the type-check did not cover every matched file. Implies `--type-check`. Default: `false` (warn). See [what `--type-check` actually checks](#what---type-check-actually-checks). |
 | `typeCheckScope` | `"project" \| "run"` | What `typeCheck` covers: the whole tsconfig project, or only the files this run can reach. Default: `"project"`. Node target only. See [narrowing the type-check](#narrowing-the-type-check). |
@@ -667,13 +846,15 @@ All fields are optional; every default matches the CLI defaults documented above
 | `invert` | `boolean` | Invert grep/fgrep matching. |
 | `ignore` | `string[]` | Glob patterns to exclude. CLI `--ignore` patterns are appended. |
 | `bail` | `boolean` | Abort on first failure. |
-| `failOnHook` | `boolean` | Fail the run on a failing lifecycle hook. See CLI table. |
+| `failOnHook` | `boolean` | Fail the run on a failing lifecycle hook. Default: `true`. See CLI table. |
 | `trace` | `boolean` | Verbose per-test/assertion output. |
 | `coverage` | `boolean` | Collect browser/worker coverage. |
 | `coverageInstrumenter` | `string` | Coverage instrumenter module, or `"none"`. |
 | `erasedCoverageMode` | `"zero" \| "full" \| "ignore"` | See CLI table above. |
 | `coverageReporters` | `string[]` | `nyc` reporter name(s) for the coverage summary. CLI `--coverage-reporter` names are appended. |
 | `coverageSrc` | `string[]` | Glob(s) locating this project's own sources, so unimported files are still counted. Default: `["src/**/*.ts"]`. See CLI table. |
+| `coverageExclude` | `string \| string[]` | Glob(s) of the source files the browser/worker coverage leaves out. CLI `--coverage-exclude` globs are appended. See CLI table. |
+| `coverageDir` | `string` | Folder the browser/worker coverage is written under. Default: `"coverage"`. See CLI table. |
 | `reporters` (or `reporter`) | `string[]` | Test-result reporter name(s), or custom reporter module specifier(s). See [Reporters](#reporters) -- **CLI `--reporter` replaces this list, not merges with it.** |
 | `sourceMaps` | `boolean` | Per-module source maps for browser/worker DevTools debugging. |
 | `showFiles` | `boolean` | Print matched files before running. |
@@ -703,29 +884,12 @@ where there is one, whether it timed out, and the error's message/stack). See
 [Test Execution Flow](test-execution-flow.md#hook-failure-handling) for what each hook group does
 to the run itself.
 
-### Default: reported, but not fatal
+### Default: the run fails
 
-A failing hook does **not** by itself fail the run. The exit code still reflects the test results
-alone, and the run ends with a single line naming the flag that would change that:
-
-```
-Run summary: total=12 passed=12 failed=0 skipped=0 pending=0 duration=61ms
-Total elapsed: 254ms (prep: 17ms, compile: 176ms, tests: 61ms)
-
-1 hook failed during this run -- run with --fail-on-hook to fail the run on them.
-```
-
-### `--fail-on-hook`
-
-Promotes hook failures to a run failure:
-
-```bash
-tripwire --fail-on-hook "./test/**/*.test.ts"
-```
-
-Each failing hook is printed in its own numbered block -- group, suite path, owning test,
-message, and abbreviated stack, the same shape the reporters use for failed tests -- the run is
-reported as failed, and the process exits **non-zero even when every test itself passed**:
+A failing hook fails the run, as it does in Mocha and Karma: it is work that did not happen, and the
+pass and fail counts do not show it. Each one is printed in its own numbered block -- group, suite
+path, owning test, message, and abbreviated stack, the same shape the reporters use for failed
+tests -- and the process exits **non-zero even when every test itself passed**:
 
 ```
 Run summary: total=12 passed=12 failed=0 skipped=0 pending=0 duration=61ms
@@ -737,17 +901,26 @@ Total elapsed: 254ms (prep: 17ms, compile: 176ms, tests: 61ms)
      connection still open
          at Object.<anonymous> (test/db.test.ts:14:15)
 
-Run failed: 1 hook failed (--fail-on-hook).
+Run failed: 1 hook failed. (--no-fail-on-hook only warns of it)
 ```
 
-Recommended for CI, where a teardown that quietly fails is a real failure. Set it as a project
-default with `failOnHook` in a [config file](#config-files-tripwirerc) (and override it back off
-for a single run with `--no-fail-on-hook`):
+### `--no-fail-on-hook`
+
+The exit code then reflects the test results alone, and the run ends with a single line in place of the
+report:
+
+```
+1 hook failed during this run, which does not fail on it: --no-fail-on-hook is set.
+```
+
+It is meant for a suite that is being moved to tripwire with hooks that are known to fail. Set it as a
+project default with `failOnHook` in a [config file](#config-files-tripwirerc), which a single run
+overrides with `--fail-on-hook`:
 
 ```jsonc
 // .tripwirerc
 {
-    "failOnHook": true
+    "failOnHook": false
 }
 ```
 
@@ -798,13 +971,35 @@ npx tripwire --reporter ./reporters/mine.js "test/**/*.test.ts"
 
 ## Coverage
 
-`--coverage` (browser/worker, Puppeteer launches only) instruments the module graph and writes
-`coverage/<target>/coverage-final.json`, then runs `nyc report --reporter <name>` for each
-configured `--coverage-reporter`. For the `node` target, coverage is handled entirely by
-wrapping the run with `nyc` externally (eg. `nyc node ./bin/tripwire.js ...`) rather than
-anything tripwire's own pipeline does -- `--erased-coverage-mode` only takes effect for that
-target via the separate `tripwire coverage-report` command (see [Commands](#commands) above),
-since the main `nyc`-wrapped run reports before tripwire gets a chance to adjust it.
+`--coverage` (browser/worker, Puppeteer launches only) instruments the module graph and runs
+`nyc report --reporter <name>` for each configured `--coverage-reporter`, into
+`coverage/<target>/report`. It also writes `coverage/<target>/coverage-final.json`, whose positions are
+those of the source files, so that it can be merged with any other target's.
+
+For the `node` target, coverage is handled entirely by wrapping the run with `nyc` externally (eg.
+`nyc tripwire "test/**/*.test.ts"`) rather than anything tripwire's own pipeline does: `--coverage`
+counts nothing there, and says so unless `nyc` runs it. `--erased-coverage-mode` only takes effect for
+that target via the separate `tripwire coverage-report` command (see [Commands](#commands) above),
+since the main `nyc`-wrapped run reports before tripwire gets a chance to adjust it. `nyc` counts
+TypeScript files with `"extension": [".ts"]` in its settings, as `@istanbuljs/nyc-config-typescript`
+has, and needs no `"require"` of a loader such as `ts-node/register`: tripwire compiles them, with the
+source maps `nyc` follows.
+
+### `--coverage-dir`: where the coverage goes
+
+Every browser or worker run writes to the same `coverage/browser` or `coverage/worker`, over what the
+last one left. Two runs of the same target -- the sources compiled to ES5 and to ESNext, say -- need a
+folder each, or the second replaces the first before anything merges them:
+
+```bash
+npx tripwire --target browser --coverage --coverage-dir coverage/es5 -p test/tsconfig.es5.json "test/**/*.test.ts"
+npx tripwire --target browser --coverage --coverage-dir coverage/esnext -p test/tsconfig.esnext.json "test/**/*.test.ts"
+```
+
+It may also be above the working directory (`--coverage-dir ../coverage`), where a tool that merges the
+coverage of several packages looks for it: `merge-coverage`, for one, takes every
+`coverage-final.json` below the folder it is started in. `nyc` has its own `report-dir` and `temp-dir`
+for the `node` target.
 
 ### `--coverage-src`: telling tripwire where your sources are
 

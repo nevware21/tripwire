@@ -8,6 +8,7 @@
 
 import { ICachedValue } from "@nevware21/ts-utils";
 import { IListener, IListenerContext, INotifyResult, INotificationManager, IRemovable, eListenerEvent } from "@nevware21/tripwire";
+import { runnerNow } from "../shared/timers";
 import { IReporterConsole, IReporterTestRecord, _buildTestRecord } from "./_reporterRecord";
 
 /**
@@ -55,7 +56,7 @@ export function createJsonReporter(options?: IJsonReporterOptions): { listener: 
         onStart: function(event: number): INotifyResult | void {
             if (event === eListenerEvent.Run) {
                 _tests = [];
-                _start = Date.now();
+                _start = runnerNow();
             }
         },
 
@@ -83,7 +84,7 @@ export function createJsonReporter(options?: IJsonReporterOptions): { listener: 
                         failures: (end && end.failed) || failures.length,
                         pending: ((end && end.skipped) || 0) + ((end && end.pending) || 0),
                         start: _start,
-                        end: Date.now(),
+                        end: runnerNow(),
                         duration: (end && end.duration) || 0
                     },
                     tests: _tests.map(_toJsonTest),

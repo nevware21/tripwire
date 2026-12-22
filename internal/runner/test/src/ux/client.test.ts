@@ -8,6 +8,7 @@
 
 import * as path from "path";
 import { assert } from "@nevware21/tripwire";
+import { SIGNAL_ALIVE, SIGNAL_NAME } from "../../../src/shared/liveness";
 import { hashSelectionValue } from "../../../src/ux/browser/ui/urlState";
 import { stubDocument, stubEvent, textOf } from "../support/uxDom";
 
@@ -50,6 +51,8 @@ interface IPage {
     allListeners: { [type: string]: Array<(evt: any) => void> };
     parentPosts: any[];
     framePosts: any[];
+    // The origin each of `framePosts` was posted to
+    frameOrigins: string[];
     fetches: Array<{ url: string, init: any }>;
     intervals: Array<() => void>;
     workers: any[];
@@ -61,14 +64,21 @@ interface IPage {
     payloadWaits: Array<() => void>;
     frame(): any;
     status(): string;
-    // What the current test frame sends, from its own window
+    // What the current test frame sends, from its own window, on the page's own origin
     message(data: any): void;
     // The page's own intervals it has since ended, by the id `intervals` gave each
     clearedIntervals: number[];
 }
 
+// The origin the page is served from, which its test frame shares
+const ORIGIN = "http://localhost:4321";
+
 // What the status line says after a run's totals
 const AGAIN = ". Run again, or choose Finish & Stop Server from the More actions menu to send the result to the CLI.";
+// The status of a run held while the page is hidden, and the note on a run the page was hidden during
+const HELD = "Ready. The run starts once this page is shown: a browser slows a hidden page's timers, which times tests out.";
+const HIDDEN_NOTE = "This page was hidden during the run: a browser runs a hidden page's timers about once a second, " +
+    "so a test that waits on a few of them in a row may have timed out. Run it again with the page in view.";
 
 describe("ux client", function () {
     this.timeout(30000);
@@ -109,7 +119,12 @@ describe("ux client", function () {
     function frameWindow(page: IPage): any {
         const frame = page.frame();
         if (frame && !frame.contentWindow) {
-            frame.contentWindow = { postMessage: (msg: any) => page.framePosts.push(msg) };
+            frame.contentWindow = {
+                postMessage: (msg: any, origin: string) => {
+                    page.framePosts.push(msg);
+                    page.frameOrigins.push(origin);
+                }
+            };
         }
 
         return frame ? frame.contentWindow : undefined;
@@ -126,6 +141,7 @@ describe("ux client", function () {
             allListeners: {},
             parentPosts: [],
             framePosts: [],
+            frameOrigins: [],
             fetches: [],
             intervals: [],
             workers: [],
@@ -137,10 +153,10 @@ describe("ux client", function () {
             clearedIntervals: [],
             frame: () => page.registry.testFrameContainer.kids[page.registry.testFrameContainer.kids.length - 1],
             status: () => page.registry.status.textContent,
-            message: (data: any) => page.listeners.message({ data: data, source: frameWindow(page) })
+            message: (data: any) => page.listeners.message({ data: data, source: frameWindow(page), origin: ORIGIN })
         };
 
-        page.location = { href: "http://localhost:4321" + pathname + (search || "") + (opts.hash || ""), host: "localhost:4321", pathname: pathname, search: search || "", hash: opts.hash || "" };
+        page.location = { href: ORIGIN + pathname + (search || "") + (opts.hash || ""), origin: ORIGIN, host: "localhost:4321", pathname: pathname, search: search || "", hash: opts.hash || "" };
         page.document = stubDocument(page.registry, true);
         const getElementById = page.document.getElementById;
         page.document.getElementById = (id: string) => ((opts.omit || []).indexOf(id) !== -1 ? null : getElementById(id));
@@ -277,6 +293,31 @@ describe("ux client", function () {
             .map((call) => JSON.parse(call.init.body));
     }
 
+    // Each message the page sent to the CLI's console, which prints them
+    function loggedToCli(page: IPage, text: string): string[] {
+        const messages: string[] = [];
+        posted(page, "/api/log").forEach((body) => {
+            (body.entries || []).forEach((entry: any) => {
+                if (String(entry.message).indexOf(text) !== -1) {
+                    messages.push(entry.message);
+                }
+            });
+        });
+
+        return messages;
+    }
+
+    // Hides or shows the page as a browser does: its visibilityState changes, then the document hears of it
+    function setVisibility(page: IPage, visibility: string): void {
+        page.document.visibilityState = visibility;
+        (page.document.listeners.visibilitychange || []).forEach((listener: any) => listener.fn(stubEvent("visibilitychange")));
+    }
+
+    // How many times the page's log has the note on a run the page was hidden during
+    function hiddenNotes(page: IPage): number {
+        return textOf(page.registry.logs).split(HIDDEN_NOTE).length - 1;
+    }
+
     async function readyAndRun(page: IPage): Promise<void> {
         page.message({ kind: "ready", discovery: DISCOVERY });
         page.message({ kind: "lifecycleBatch", events: LIFECYCLE });
@@ -351,10 +392,10 @@ describe("ux client", function () {
             const oldWindow = page.frame().contentWindow;
 
             page.registry.reloadBtn.click();
-            page.listeners.message({ data: { kind: "lifecycleBatch", events: LIFECYCLE }, source: oldWindow });
-            page.listeners.message({ data: { kind: "log", level: "warn", message: "from the old frame" }, source: oldWindow });
-            page.listeners.message({ data: { kind: "ready", discovery: DISCOVERY }, source: oldWindow });
-            page.listeners.message({ data: { kind: "log", message: "from another window" } });
+            page.listeners.message({ data: { kind: "lifecycleBatch", events: LIFECYCLE }, source: oldWindow, origin: ORIGIN });
+            page.listeners.message({ data: { kind: "log", level: "warn", message: "from the old frame" }, source: oldWindow, origin: ORIGIN });
+            page.listeners.message({ data: { kind: "ready", discovery: DISCOVERY }, source: oldWindow, origin: ORIGIN });
+            page.listeners.message({ data: { kind: "log", message: "from another window" }, origin: ORIGIN });
             await settle();
 
             assert.equal(page.registry.results.kids.length, 0, "no results drawn");
@@ -364,6 +405,23 @@ describe("ux client", function () {
 
             page.message({ kind: "ready", discovery: DISCOVERY });
             assert.isTrue(page.state.running, "the new frame can");
+        });
+
+        it("hears its test frame only on its own origin, and sends to it on that origin alone", async () => {
+            const page = loadPage("/__tripwire__/browser");
+            const frame = frameWindow(page);
+
+            // The frame's window, navigated to another site's page or speaking for one
+            page.listeners.message({ data: { kind: "ready", discovery: DISCOVERY }, source: frame, origin: "https://attacker.example" });
+            page.listeners.message({ data: { kind: "log", message: "from another origin" }, source: frame, origin: "https://attacker.example" });
+            await settle();
+            assert.isFalse(page.state.running, "another origin cannot start a run");
+            assert.equal(textOf(page.registry.logs).indexOf("from another origin"), -1);
+
+            page.message({ kind: "ready", discovery: DISCOVERY });
+            assert.isTrue(page.state.running, "the frame, on the page's own origin, can");
+            assert.isTrue(page.framePosts.length > 0, "the run was asked of the frame");
+            assert.deepEqual(page.frameOrigins.filter((origin) => origin !== "/"), [], "everything went to the page's own origin alone");
         });
 
         it("starts the test frame, hidden, and polls for changed files", () => {
@@ -434,6 +492,15 @@ describe("ux client", function () {
             assert.equal(posted(page, "/api/result").length, 0, "a page someone is looking at leaves the CLI to them");
         });
 
+        it("still sends tests the frame could not load to the CLI's console when someone is looking at the page", async () => {
+            const page = loadPage("/__tripwire__/browser");
+            page.message({ kind: "runError", error: "SyntaxError: Unexpected token (spec.ts:3)" });
+            await new Promise((resolve) => setTimeout(resolve, 80));
+            await settle();
+
+            assert.equal(loggedToCli(page, "SyntaxError: Unexpected token (spec.ts:3)").length, 1, "the only word of it the terminal gets");
+        });
+
         it("sends tests the frame could not load to the CLI when it finishes on its own, which is otherwise left waiting", async () => {
             const page = loadPage("/__tripwire__/browser", "?autofinish=1");
             page.message({ kind: "runError", error: "Cannot find module './missing'" });
@@ -441,6 +508,146 @@ describe("ux client", function () {
 
             assert.includes(posted(page, "/api/result")[0].error, "Cannot find module './missing'");
             assert.isTrue(page.state.completed);
+            assert.includes(textOf(page.registry.logs), "Cannot find module './missing'", "the page's own log still has it");
+            assert.equal(loggedToCli(page, "Cannot find module").length, 0, "the CLI reports the result, so it is not printed above that as well");
+        });
+
+        it("holds the run a load of the tests starts while the page is hidden, and starts it once the page is shown", async () => {
+            const page = loadPage("/__tripwire__/browser");
+            page.document.visibilityState = "hidden";
+            page.message({ kind: "ready", discovery: DISCOVERY });
+            await settle();
+
+            assert.equal(page.status(), HELD);
+            assert.isFalse(page.state.running);
+            assert.equal(page.framePosts.length, 0, "nothing is asked of the frame");
+
+            setVisibility(page, "visible");
+            assert.deepEqual(page.framePosts, [ { kind: "run", selection: { suiteTitle: "", testTitle: "" } } ]);
+            assert.isTrue(page.state.running);
+            assert.equal(page.status(), "Running tests in browser mode...");
+
+            page.message({ kind: "runDone", summary: { total: 2, passed: 2 } });
+            await settle();
+            setVisibility(page, "hidden");
+            setVisibility(page, "visible");
+            assert.equal(page.framePosts.length, 1, "it is started once");
+            assert.equal(hiddenNotes(page), 0, "the page was shown throughout the run");
+        });
+
+        it("starts a held run when Run is clicked, and not again once the page is shown", async () => {
+            const page = loadPage("/__tripwire__/browser");
+            page.document.visibilityState = "hidden";
+            page.message({ kind: "ready", discovery: DISCOVERY });
+            await settle();
+
+            page.registry.runBtn.click();
+            assert.equal(page.framePosts.length, 1);
+            page.message({ kind: "runDone", summary: { total: 2, passed: 2 } });
+            await settle();
+
+            setVisibility(page, "visible");
+            assert.equal(page.framePosts.length, 1, "the run it held has been run");
+            assert.isFalse(page.state.running);
+            assert.equal(hiddenNotes(page), 1, "it ran while the page was hidden");
+        });
+
+        it("drops a run it held for tests a reload replaced, and holds the reload's own", async () => {
+            const page = loadPage("/__tripwire__/browser");
+            page.document.visibilityState = "hidden";
+            page.message({ kind: "ready", discovery: DISCOVERY });
+            await settle();
+
+            page.registry.reloadBtn.click();
+            setVisibility(page, "visible");
+            assert.equal(page.framePosts.length, 0, "no run before the new frame is ready");
+            assert.isFalse(page.state.running);
+
+            setVisibility(page, "hidden");
+            page.message({ kind: "ready", discovery: DISCOVERY });
+            await settle();
+            assert.equal(page.status(), HELD);
+            assert.equal(page.framePosts.length, 0);
+
+            setVisibility(page, "visible");
+            assert.equal(page.framePosts.length, 1);
+            assert.isTrue(page.state.running);
+        });
+
+        it("notes in the log a run the page was hidden during, once", async () => {
+            const page = loadPage("/__tripwire__/browser");
+            page.message({ kind: "ready", discovery: DISCOVERY });
+            setVisibility(page, "hidden");
+            setVisibility(page, "visible");
+            assert.equal(page.framePosts.length, 1, "a running run is not started again");
+
+            page.message({ kind: "lifecycleBatch", events: LIFECYCLE });
+            page.message({ kind: "runDone", summary: { total: 2, passed: 1, failed: 1 } });
+            await settle();
+            assert.equal(hiddenNotes(page), 1);
+            assert.equal(page.status(), "Run complete: 1 passed, 1 failed" + AGAIN, "the status is the run's");
+
+            page.registry.runBtn.click();
+            page.message({ kind: "runDone", summary: { total: 2, passed: 2 } });
+            await settle();
+            assert.equal(hiddenNotes(page), 1, "not for a run the page was shown throughout");
+        });
+
+        it("notes a failed run the page was hidden during too", async () => {
+            const page = loadPage("/__tripwire__/browser");
+            page.message({ kind: "ready", discovery: DISCOVERY });
+            setVisibility(page, "hidden");
+            page.message({ kind: "runError", error: "frame crashed" });
+            await settle();
+
+            assert.equal(page.status(), "Run failed. See logs below.");
+            assert.equal(hiddenNotes(page), 1);
+        });
+
+        it("starts no run, when opened with ?hold=1, until Run is chosen, however often the tests load", async () => {
+            const page = loadPage("/__tripwire__/browser", "?hold=1");
+            page.message({ kind: "ready", discovery: DISCOVERY });
+            await settle();
+
+            assert.equal(page.status(), "Ready. Choose Run to start the tests.");
+            assert.isFalse(page.state.running);
+            assert.equal(page.framePosts.length, 0, "nothing is asked of the frame");
+            assert.isFalse(page.registry.runBtn.disabled, "Run is there to choose");
+
+            page.registry.reloadBtn.click();
+            page.message({ kind: "ready", discovery: DISCOVERY });
+            await settle();
+            assert.equal(page.status(), "Ready. Choose Run to start the tests.", "a reload before Run holds too");
+            assert.equal(page.framePosts.length, 0);
+
+            page.registry.runBtn.click();
+            assert.deepEqual(page.framePosts, [ { kind: "run", selection: { suiteTitle: "", testTitle: "" } } ]);
+            page.message({ kind: "runDone", summary: { total: 2, passed: 2 } });
+            await settle();
+
+            page.registry.reloadBtn.click();
+            page.message({ kind: "ready", discovery: DISCOVERY });
+            await settle();
+            assert.isTrue(page.state.running, "once Run was chosen, a load's run starts by itself again");
+        });
+
+        it("ignores ?hold=1 for a run that finishes on its own, which has no one to choose Run", async () => {
+            const page = loadPage("/__tripwire__/browser", "?autofinish=1&hold=1");
+            page.message({ kind: "ready", discovery: DISCOVERY });
+
+            assert.isTrue(page.state.running);
+        });
+
+        it("neither holds nor notes a run that finishes on its own, whose browser does not slow its timers", async () => {
+            const page = loadPage("/__tripwire__/browser", "?autofinish=1");
+            page.document.visibilityState = "hidden";
+            page.message({ kind: "ready", discovery: DISCOVERY });
+            assert.isTrue(page.state.running);
+
+            page.message({ kind: "runDone", summary: { total: 2, passed: 2 } });
+            await settle();
+            assert.deepEqual(posted(page, "/api/result"), [ { summary: { total: 2, passed: 2 } } ]);
+            assert.equal(hiddenNotes(page), 0);
         });
 
         it("logs a run the frame failed, and ignores results nobody is waiting for", async () => {
@@ -597,6 +804,26 @@ describe("ux client", function () {
             assert.includes(textOf(page.registry.runSummary), "1 skipped");
             assert.equal(textOf(page.registry.runSummary).indexOf("failed"), -1);
             assert.equal(page.status(), "Run stopped: 1 passed, 1 skipped" + AGAIN);
+        });
+
+        it("ends, as the run does, a suite the run sent no suiteDone for", async () => {
+            const page = loadPage("/__tripwire__/browser");
+            page.message({ kind: "ready", discovery: DISCOVERY });
+
+            page.registry.runBtn.click();
+            page.message({ kind: "lifecycleBatch", events: [
+                { kind: "suiteStart", suiteParts: [ "frame suite" ] },
+                { kind: "testStart", suiteParts: [ "frame suite" ], testName: "passes" },
+                { kind: "testDone", suiteParts: [ "frame suite" ], testName: "passes", endStatus: "passed", durationMs: 1 }
+            ] });
+            const suite = page.state.suiteState["frame suite"];
+            assert.equal(suite.chip.textContent, "running 1/1", "its next test may yet start");
+
+            page.message({ kind: "runDone", summary: { total: 1, passed: 1, failed: 0 } });
+            await settle();
+
+            assert.equal(suite.chip.textContent, "passed");
+            assert.isFalse(page.state.running);
         });
 
         it("puts the test frame in the body of a page without a frame container", () => {
@@ -826,6 +1053,8 @@ describe("ux client", function () {
 
             assert.includes(posted(page, "/api/result")[0].error, "frame crashed");
             assert.isTrue(page.state.completed);
+            assert.includes(textOf(page.registry.logs), "frame crashed", "the page's own log still has it");
+            assert.equal(loggedToCli(page, "frame crashed").length, 0, "the CLI reports the result, so it is not printed above that as well");
         });
 
         it("runs the frame's own code when it is the test frame", async () => {
@@ -854,6 +1083,41 @@ describe("ux client", function () {
 
             return { page: page, run: page.workers[1] };
         }
+
+        it("starts no run, when opened with ?hold=1, until Run is chosen", async () => {
+            const page = loadPage("/__tripwire__/worker", "?hold=1");
+            await settle();
+            page.workers[0].onmessage({ data: { kind: "discovery", discovery: DISCOVERY } });
+            await settle();
+
+            assert.equal(page.status(), "Ready. Choose Run to start the tests.");
+            assert.equal(page.workers.length, 1, "only the discovery's worker");
+            assert.isFalse(page.state.running);
+
+            page.registry.runBtn.click();
+            await settle();
+            assert.equal(page.workers.length, 2, "the run's worker");
+            assert.isTrue(page.state.running);
+        });
+
+        it("neither holds nor notes a run while the page is hidden, as a worker's timers are not slowed", async () => {
+            const page = loadPage("/__tripwire__/worker");
+            page.document.visibilityState = "hidden";
+            await settle();
+            page.workers[0].onmessage({ data: { kind: "discovery", discovery: DISCOVERY } });
+            await settle();
+
+            const run = page.workers[1];
+            assert.isOk(run, "its run started");
+            assert.isTrue(page.state.running);
+            setVisibility(page, "visible");
+            setVisibility(page, "hidden");
+            run.onmessage({ data: { summary: { total: 2, passed: 2 } } });
+            await settle();
+
+            assert.equal(page.workers.length, 2, "no run started again");
+            assert.equal(hiddenNotes(page), 0);
+        });
 
         it("asks the running worker to stop on Stop, and ends the worker once its run is over", async () => {
             const { page, run } = await workerRun();
@@ -977,6 +1241,23 @@ describe("ux client", function () {
             assert.equal(page.status(), "Run complete: 1 passed, 1 failed, 1 skipped" + AGAIN);
         });
 
+        it("fails the test a crashed worker never finished, and ends its suite", async () => {
+            const { page, run } = await workerRun();
+            run.onmessage({ data: { kind: "suiteStart", suiteParts: [ "worker suite" ] } });
+            run.onmessage({ data: { kind: "testStart", suiteParts: [ "worker suite" ], testName: "passes" } });
+            run.onmessage({ data: { kind: "testDone", suiteParts: [ "worker suite" ], testName: "passes", endStatus: "passed", durationMs: 1 } });
+            run.onmessage({ data: { kind: "testStart", suiteParts: [ "worker suite" ], testName: "throws from a timer" } });
+
+            run.onerror({ message: "Uncaught Error: from a timer" });
+            await settle();
+
+            const suite = page.state.suiteState["worker suite"];
+            assert.equal(suite.chip.textContent, "failed", "not running 1/2, as it was left");
+            assert.equal(page.state.testState["worker suite :: throws from a timer"].status, "failed");
+            assert.equal(page.status(), "Run failed. See logs below.");
+            assert.isFalse(page.state.running);
+        });
+
         it("warns when discovery fails, and reports a worker that crashes", async () => {
             const page = loadPage("/__tripwire__/worker");
             await settle();
@@ -1029,6 +1310,20 @@ describe("ux client", function () {
 
             assert.includes(posted(page, "/api/result")[0].error, "HTTP 500");
             assert.isTrue(page.state.completed);
+            assert.equal(loggedToCli(page, "HTTP 500").length, 0, "the CLI reports the result, so it is not printed above that as well");
+        });
+
+        it("sends a worker run that could not load its modules to the CLI once, as its result, when it finishes on its own", async () => {
+            const page = loadPage("/__tripwire__/worker", "?autofinish=1");
+            await settle();
+
+            page.workers[0].onmessage({ data: { error: "Failed to load 1 worker module script(s): /spec.js" } });
+            await settle();
+
+            assert.includes(posted(page, "/api/result")[0].error, "Failed to load 1 worker module script(s): /spec.js");
+            assert.isTrue(page.state.completed);
+            assert.includes(textOf(page.registry.logs), "Failed to load 1 worker module script(s): /spec.js", "the page's own log still has it");
+            assert.equal(loggedToCli(page, "worker module script").length, 0, "the CLI reports the result, so it is not printed above that as well");
         });
 
         it("skips discovery and the progress messages when it finishes on its own", async () => {
@@ -1043,6 +1338,24 @@ describe("ux client", function () {
 
             assert.equal(page.registry.results.kids.length, 0, "nothing drawn");
             assert.deepEqual(posted(page, "/api/result"), [ { summary: { total: 2 } } ]);
+        });
+
+        it("tells the CLI the run is alive each time its worker does, as the page cannot while it waits on the worker", async () => {
+            const sent: string[] = [];
+            g[SIGNAL_NAME] = (signal: string) => sent.push(signal);
+            try {
+                const page = loadPage("/__tripwire__/worker", "?autofinish=1");
+                await settle();
+                assert.isOk(page.state.activeWorker, "its run started");
+                sent.length = 0;
+
+                page.workers[0].onmessage({ data: { kind: SIGNAL_ALIVE } });
+                page.workers[0].onmessage({ data: { kind: SIGNAL_ALIVE } });
+                assert.deepEqual(sent, [ SIGNAL_ALIVE, SIGNAL_ALIVE ]);
+                assert.equal(page.registry.results.kids.length, 0, "and no more than that");
+            } finally {
+                delete g[SIGNAL_NAME];
+            }
         });
     });
 });

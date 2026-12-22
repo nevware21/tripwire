@@ -1111,10 +1111,10 @@ describe("createExprAdapter", () => {
         });
 
         /*
-         * Expression arguments: `{N}` is the N-th argument given to the adapter, `{text}` is the
-         * literal string, and a bare token is looked up in the scope context. `{0}` used to
-         * resolve to undefined (the index was tested for truthiness) and `{text}` was stored as a
-         * NaN index, so none of the documented forms worked.
+         * Expression arguments: `{N}` is the N-th argument given to the adapter, and any other name,
+         * braced (`{name}`) or bare, is looked up in the scope context. `{0}` used to resolve to
+         * undefined (the index was tested for truthiness) and `{name}` was stored as a NaN index, so
+         * neither braced form worked.
          *
          * The capture functions deliberately return nothing (as the addAssertInstFunc example does)
          * rather than `this.that`: inside an instance function `this.that` is the callable wrapper
@@ -1133,16 +1133,48 @@ describe("createExprAdapter", () => {
             assert.deepEqual(received, [7, 8], "{0} must be the first argument, {1} the second");
         });
 
-        it("should pass braced text as a literal string", () => {
+        it("should look a braced name up in the scope context, as it does a bare one", () => {
+            let received: any[] | null = null;
+            addAssertInstFunc("captureArgs", function(this: IAssertScope, first: any, second: any, third: any) {
+                received = [first, second, third];
+            });
+
+            let context = createContext(42);
+            context.set("expected", 99);
+            let adapter = createExprAdapter("captureArgs({expected},expected,{0})");
+            adapter.call(createAssertScope(context), 7);
+
+            assert.deepEqual(received, [99, 99, 7]);
+        });
+
+        it("should take only a whole number in braces as a position", () => {
             let received: any[] | null = null;
             addAssertInstFunc("captureArgs", function(this: IAssertScope, first: any, second: any) {
                 received = [first, second];
             });
 
-            let adapter = createExprAdapter("captureArgs({string},{0})");
-            adapter.call(createAssertScope(createContext(42)), 7);
+            let context = createContext(42);
+            context.set("1st", "named");
+            context.set("-1", "negative");
+            createExprAdapter("captureArgs({1st},{-1})").call(createAssertScope(context), 7, 8);
 
-            assert.deepEqual(received, ["string", 7]);
+            assert.deepEqual(received, ["named", "negative"], "parseInt would have read {1st} as position 1");
+        });
+
+        it("should refuse an empty name in braces, or one with a space", () => {
+            assert.throws(() => createExprAdapter("captureArgs({})"), "Invalid expression: {}");
+            assert.throws(() => createExprAdapter("captureArgs({a b})"), "Invalid expression: {a b}");
+        });
+
+        it("should take a fixed value from a function that passes it as a position, as the guide shows", () => {
+            // There is no literal form: docs/expression-adapter.md shows this instead
+            const isTyped = createExprAdapter("is.typeOf({0})");
+            addAssertInstFunc("isStringByAdapter", function(this: IAssertScope) {
+                isTyped.call(this, "string");
+            });
+
+            (expect("text") as any).isStringByAdapter();
+            checkError(() => (expect(5) as any).isStringByAdapter(), "expected 5 to be of type string");
         });
 
         it("should call a function given explicit arguments exactly once, even when it returns this.that", () => {

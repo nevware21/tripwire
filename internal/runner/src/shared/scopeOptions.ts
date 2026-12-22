@@ -6,6 +6,8 @@
  * Licensed under the MIT license.
  */
 
+import { arrEvery, arrSome, strIndexOf } from "@nevware21/ts-utils";
+
 /**
  * The one thing an interactive run is scoped to: a suite, a single test, or everything.
  *
@@ -75,13 +77,7 @@ export function matchesScopeQuery(value: string, query: string): boolean {
     const terms = _terms(query);
     const haystack = (value || "").toLowerCase();
 
-    for (let lp = 0; lp < terms.length; lp++) {
-        if (haystack.indexOf(terms[lp]) === -1) {
-            return false;
-        }
-    }
-
-    return true;
+    return arrEvery(terms, (term) => strIndexOf(haystack, term) !== -1);
 }
 
 function _hasSuite(discovery: any, title: string): boolean {
@@ -93,13 +89,7 @@ function _hasSuite(discovery: any, title: string): boolean {
 function _hasTest(discovery: any, title: string): boolean {
     const tests: any[] = (discovery && discovery.tests) || [];
 
-    for (let lp = 0; lp < tests.length; lp++) {
-        if (tests[lp] && tests[lp].fullTitle === title) {
-            return true;
-        }
-    }
-
-    return false;
+    return arrSome(tests, (test) => !!test && test.fullTitle === title);
 }
 
 /**

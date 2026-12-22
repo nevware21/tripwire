@@ -124,7 +124,7 @@ The shim is a layer over `@nevware21/tripwire`, which it needs at runtime and do
   `require`d or imported as any other.
 - Loaded as a script, core's own bundle comes first, and the shim's after it -- `tripwire-chai.js`
   (or `.min.js`) reads core from the `nevware21.tripwire` global that `tripwire.js` defines, and
-  on its own fails at first use:
+  on its own throws as it loads (`TypeError: tripwire.createExprAdapter is not a function`):
 
   ```html
   <script src="node_modules/@nevware21/tripwire/bundle/es5/iife/tripwire.min.js"></script>

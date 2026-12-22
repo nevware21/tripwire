@@ -191,6 +191,7 @@ export { ITestRunnerOptions } from "./interfaces/runner/ITestRunnerOptions";
 export { ICompileHookOptions } from "./interfaces/compile/ICompileHookOptions";
 export { ITestSummary } from "./interfaces/runner/ITestSummary";
 export { IHookFailure } from "./interfaces/runner/IHookFailure";
+export { IUncaughtError } from "./interfaces/runner/IUncaughtError";
 export {
     IRunnerMetrics,
     IRunnerMetricTrace,

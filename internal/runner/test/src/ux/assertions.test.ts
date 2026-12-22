@@ -117,6 +117,15 @@ describe("ux assertions", () => {
             assert.isFalse("expected" in assertionDomQueue[1], "not even as undefined");
         });
 
+        it("should keep what a failure was doing, when it has it", () => {
+            assertions.addAssertion("k", false, "equal", "no", { expected: "2", actual: "1", detail: "running \"equal()\" with (1)" });
+            assertions.addAssertion("k", false, "fail", "no", { detail: "" });
+            assertions.addAssertion("k", false, "fail", "no", null);
+
+            assert.deepEqual(assertionDomQueue.map((entry) => entry.detail), [ "running \"equal()\" with (1)", undefined, undefined ]);
+            assert.isFalse("detail" in assertionDomQueue[1], "not even as an empty string");
+        });
+
         it("should ask for one animation frame per burst and mark it as pending", () => {
             assertions.addAssertion("k", true, "a", "");
             assertions.addAssertion("k", true, "b", "");

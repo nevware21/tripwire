@@ -6,11 +6,12 @@
  * Licensed under the MIT license.
  */
 
-import { arrSlice, isFunction, isPromiseLike } from "@nevware21/ts-utils";
+import { isFunction, isPromiseLike } from "@nevware21/ts-utils";
 import { createPromise } from "@nevware21/ts-async";
 import { MsgSource } from "../../types/MsgSource";
 import { IAssertScope } from "../interface/IAssertScope";
-import { throwsFunc } from "./throws";
+import { useScope } from "../useScope";
+import { _evalCaught, _readCriteria } from "./throws";
 
 /**
  * Asserts that the target promise (or the promise returned by calling the target function) is rejected,
@@ -30,11 +31,12 @@ export function rejectsFunc<R>(this: IAssertScope, errorLike?: ErrorConstructor 
     let scope = this;
     let context = scope.context;
     let value = context.value;
-    let theArgs = arrSlice(arguments);
 
     if (!isFunction(value) && !isPromiseLike(value)) {
         scope.fatal("expected {value} to be a function or a Promise");
     }
+
+    let criteria = _readCriteria(context, arguments.length, errorLike, msgMatch, evalMsg);
 
     return createPromise<any>((resolve, reject) => {
         // A synchronous throw from the function rejects the returned promise with that error
@@ -43,21 +45,24 @@ export function rejectsFunc<R>(this: IAssertScope, errorLike?: ErrorConstructor 
             scope.fatal("expected {value} to return a Promise");
         }
 
+        // Each outcome is evaluated inside the scope of the assertion it evaluates, as `throws()` is (see
+        // `_exec`), so that a failure raised here says what the assertion was doing, as one of `throws()`
+        // does. A callback runs once the assertion's own scope has finished, so without this the message
+        // would depend on whether the promise calls it synchronously.
         thePromise.then(function (result) {
             try {
-                // Running through the context will throw unless negated (doesNotReject)
-                context.eval(false, (theArgs.length > 2 ? evalMsg : null) || "expected {value} to reject");
+                useScope(context, () => {
+                    // Running through the context will throw unless negated (doesNotReject)
+                    context.eval(false, criteria.msg || "expected {value} to reject");
+                });
                 resolve(scope.newScope(result).that as any);
             } catch (e) {
                 reject(e);
             }
         }, function (reason) {
             try {
-                let thrower = function () {
-                    throw reason;
-                };
-
-                resolve(throwsFunc.apply(scope.newScope(thrower), theArgs as any));
+                // Examined with the criteria `throws()` uses, and described as a rejection of the value given
+                resolve(useScope(context, () => _evalCaught<any>(scope, value, reason, criteria, true)));
             } catch (e) {
                 reject(e);
             }

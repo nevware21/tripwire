@@ -83,7 +83,7 @@ export interface AssertionFatalConstructor<T> extends AssertionFailureConstructo
      * }
      * ```
      */
-    new (message?: string, props?: T, stackStart?: Function | Function[]): AssertionFatal<T>;
+    new <T>(message?: string, props?: T, stackStart?: Function | Function[]): AssertionFatal<T>;
 
     /**
      * Creates a new `AssertionFatal` with the given message and properties.
@@ -95,7 +95,7 @@ export interface AssertionFatalConstructor<T> extends AssertionFailureConstructo
      * @returns The new `AssertionFatal`.
      * @template T - The type of the additional properties.
      */
-    new (message?: string, innerEx?: Error, props?: T, stackStart?: Function | Function[]): AssertionFatal<T>;
+    new <T>(message?: string, innerEx?: Error, props?: T, stackStart?: Function | Function[]): AssertionFatal<T>;
 
     /**
      * Creates a new `AssertionFatal` with the given message and properties.

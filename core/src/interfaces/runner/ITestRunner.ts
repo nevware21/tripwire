@@ -94,4 +94,16 @@ export interface ITestRunner {
      * the full metrics were not captured.
      */
     getMetrics(): IRunnerMetrics;
+
+    /**
+     * Gives the run an error that nothing caught, one that a timer or an event handler threw, say. The runner
+     * listens for none itself: whoever runs it, such as the CLI, does, as the runtime reports it
+     * (`uncaughtException` on Node.js, `onerror` in a browser or a worker).
+     *
+     * As in Mocha, the test or hook that is running fails with it, at once, and the run goes on. When none is,
+     * the error is listed on the summary ({@link ITestSummary.uncaughtErrors}), which is a failed run.
+     * @param error - What was thrown, which may be any value.
+     * @returns true when a test or hook was running, and has failed with it.
+     */
+    uncaughtError(error: any): boolean;
 }

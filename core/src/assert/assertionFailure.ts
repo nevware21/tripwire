@@ -68,7 +68,7 @@ export interface AssertionFailureConstructor<T> extends AssertionErrorConstructo
      * }
      * ```
      */
-    new (message?: string, props?: T, stackStart?: Function | Function[]): AssertionFailure<T>;
+    new <T>(message?: string, props?: T, stackStart?: Function | Function[]): AssertionFailure<T>;
 
     /**
      * Creates a new `AssertionFailure` with the given message and properties.
@@ -80,7 +80,7 @@ export interface AssertionFailureConstructor<T> extends AssertionErrorConstructo
      * @returns The new `AssertionFailure`.
      * @template T - The type of the additional properties.
      */
-    new (message?: string, innerEx?: Error, props?: T, stackStart?: Function | Function[]): AssertionFailure<T>;
+    new <T>(message?: string, innerEx?: Error, props?: T, stackStart?: Function | Function[]): AssertionFailure<T>;
 
     /**
      * Creates a new `AssertionFailure` with the given message and properties.

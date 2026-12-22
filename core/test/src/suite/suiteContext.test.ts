@@ -7,14 +7,13 @@
  */
 
 import { createPromise, IPromise } from "@nevware21/ts-async";
-import { scheduleTimeout } from "@nevware21/ts-utils";
 import { assert } from "../../../src/assert/assertClass";
 import { assertConfig } from "../../../src/config/assertConfig";
 import { useHost } from "../../../src/config/configHost";
 import { _gblConfigHost } from "../../../src/internal/_configHost";
 import { ISuiteContext } from "../../../src/interfaces/suite/ISuiteContext";
 import { it as selfIt } from "../../../src/suite/it";
-import { _getCurrentSuite, createSuite, describe as selfDescribe, getRootSuite, resetSuite, useSuite } from "../../../src/suite/suite";
+import { _getCurrentSuite, createSuite, describe as selfDescribe, fdescribe, getRootSuite, resetSuite, useSuite, xdescribe } from "../../../src/suite/suite";
 
 /**
  * The context a suite definition runs with (`this` inside describe/useSuite): the timeout, slow and retries
@@ -119,68 +118,99 @@ describe("suite definition context", () => {
         assert.equal(first.suites.length, 1, "the failed definition's suite is untouched");
     });
 
-    it("should close only its own suite when asynchronous describes settle out of order", async () => {
+    it("should close an asynchronous describe as its callback returns, as Mocha does", async () => {
         resetSuite();
         let resolveOuter: () => void;
-        let resolveInner: () => void;
-        let innerPromise: void | IPromise<void>;
+        let outerPromise: IPromise<void>;
 
         try {
-            const outerPromise = selfDescribe("outer", () => {
-                innerPromise = selfDescribe("inner", () => createPromise<void>((resolve) => {
-                    resolveInner = resolve;
-                }));
+            const returned = selfDescribe("outer", () => {
+                // One that never settles
+                selfDescribe("inner", () => createPromise<void>(() => {}));
+                selfIt("declared before it returns", () => {});
 
-                return createPromise<void>((resolve) => {
+                outerPromise = createPromise<void>((resolve) => {
                     resolveOuter = resolve;
                 });
+
+                return outerPromise;
             });
 
+            assert.isUndefined(returned, "there is nothing to wait for");
             const outer = getRootSuite().suites[0];
-            const inner = outer.suites[0];
-            assert.equal(_getCurrentSuite(), inner, "both definitions are pending, the inner one is current");
-
-            // The outer definition settles first, while the inner one is still pending
-            resolveOuter();
-            await outerPromise;
-            assert.equal(_getCurrentSuite(), inner, "the outer suite is removed from beneath the inner one, which stays current");
-
-            selfIt("still belongs to inner", () => {});
-            assert.equal(inner.tests.length, 1);
-
-            resolveInner();
-            await innerPromise;
-            assert.equal(_getCurrentSuite(), getRootSuite(), "once every definition has settled the root is current again");
+            assert.equal(outer.suites[0].description, "inner");
+            assert.equal(outer.tests.length, 1, "what the callback declared before it returned is the suite's");
+            assert.equal(_getCurrentSuite(), getRootSuite(), "both are closed, though neither promise has settled");
 
             selfDescribe("sibling", () => {});
-            assert.equal(getRootSuite().suites.length, 2, "a later definition is a sibling of the outer suite");
+            assert.equal(getRootSuite().suites.length, 2, "a later describe is a sibling of the outer suite, not nested in it");
+
+            resolveOuter();
+            await outerPromise;
+            assert.equal(_getCurrentSuite(), getRootSuite(), "its promise settling changes nothing");
         } finally {
             resetSuite();
         }
     });
 
-    it("should support an asynchronous describe and pop it once it settles", async () => {
+    it("should not hold a suite open for the promise its callback returns", async () => {
         const root = createSuite();
-
-        await useSuite(root, () => {
-            return selfDescribe("async parent", () => {
-                return createPromise<void>((resolve) => {
-                    scheduleTimeout(() => {
-                        selfIt("defined late", () => {});
-                        resolve();
-                    }, 1);
-                });
-            });
-        });
-
-        assert.equal(root.suites.length, 1);
-        assert.equal(root.suites[0].description, "async parent");
-        assert.equal(root.suites[0].tests.length, 1, "the test defined while the promise was pending belongs to the suite");
+        let resolveLate: () => void;
+        let late: IPromise<void>;
 
         useSuite(root, () => {
+            selfDescribe("async parent", () => {
+                selfIt("declared before its promise", () => {});
+                late = createPromise<void>((resolve) => {
+                    resolveLate = resolve;
+                });
+
+                return late;
+            });
+
             selfDescribe("sibling", () => {});
         });
 
-        assert.equal(root.suites.length, 2, "the asynchronous suite was popped, so the next describe is a sibling");
+        assert.equal(root.suites.length, 2, "the next describe is a sibling, not nested in the pending one");
+        assert.equal(root.suites[0].tests.length, 1, "what was declared before it returned belongs to the suite");
+        assert.equal(root.suites[0].suites.length, 0);
+        assert.equal(root.suites[1].description, "sibling");
+
+        resolveLate();
+        await late;
+    });
+
+    it("should close the only and skip variants, xdescribe and fdescribe as describe does", () => {
+        const root = createSuite();
+        const variants = [
+            { name: "describe.only", define: selfDescribe.only, only: true },
+            { name: "describe.skip", define: selfDescribe.skip, skip: true },
+            { name: "fdescribe", define: fdescribe, only: true },
+            { name: "xdescribe", define: xdescribe, skip: true }
+        ];
+
+        useSuite(root, () => {
+            variants.forEach((variant) => {
+                const returned = variant.define(variant.name, () => {
+                    selfIt("declared before it returns", () => {});
+
+                    return createPromise<void>(() => {});
+                });
+
+                assert.isUndefined(returned, variant.name + " has nothing to wait for");
+                selfDescribe("after " + variant.name, () => {});
+            });
+        });
+
+        assert.deepEqual(root.suites.map((suite) => suite.description), [
+            "describe.only", "after describe.only", "describe.skip", "after describe.skip",
+            "fdescribe", "after fdescribe", "xdescribe", "after xdescribe"
+        ], "each closed as its callback returned: the next describe is a sibling");
+        variants.forEach((variant, idx) => {
+            const suite = root.suites[idx * 2];
+            assert.equal(suite.tests.length, 1, variant.name);
+            assert.equal(!!suite.only, !!variant.only, variant.name + " only");
+            assert.equal(!!suite.skip, !!variant.skip, variant.name + " skip");
+        });
     });
 });

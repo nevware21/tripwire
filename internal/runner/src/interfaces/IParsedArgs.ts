@@ -143,7 +143,8 @@ export interface IParsedArgs {
     bail?: boolean;
 
     /**
-     * Whether a failing lifecycle hook fails the whole run.
+     * Whether a failing lifecycle hook fails the whole run. Default: `true`. See
+     * `ITripwireConfig.failOnHook`.
      */
     failOnHook?: boolean;
 
@@ -188,6 +189,29 @@ export interface IParsedArgs {
      * `ITripwireConfig.coverageSrc`.
      */
     coverageSrc?: string[];
+
+    /**
+     * Glob(s) of the source files the browser/worker coverage leaves out. See
+     * `ITripwireConfig.coverageExclude`.
+     */
+    coverageExclude?: string[];
+
+    /**
+     * The folder the browser/worker coverage is written under, in a folder of the target's name.
+     * Default: `"coverage"`. See `ITripwireConfig.coverageDir`.
+     */
+    coverageDir?: string;
+
+    /**
+     * Chrome flags added to those the Puppeteer launch is given. See `ITripwireConfig.browserArgs`.
+     */
+    browserArgs?: string[];
+
+    /**
+     * How long, in milliseconds, the page of a Puppeteer run may be silent before the run fails, or 0
+     * for no limit. Default: 30000. See `ITripwireConfig.browserNoActivityTimeout`.
+     */
+    browserNoActivityTimeout?: number;
 
     /**
      * Test-result reporter name(s) to register for this run (default: `["spec"]`). See

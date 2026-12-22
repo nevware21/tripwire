@@ -6,6 +6,7 @@
  * Licensed under the MIT license.
  */
 
+import { STOP_ITERATION } from "@nevware21/ts-utils";
 import { ArrayLikeOrSizedIterable } from "../../types/ArrayLikeOrSizedIterable";
 import { MsgSource } from "../../types/MsgSource";
 import { IAssertScope } from "../interface/IAssertScope";
@@ -46,7 +47,7 @@ export function oneOfFunc<R>(this: IAssertScope, list: ArrayLikeOrSizedIterable<
     _iterateForEachItem(list, (item) => {
         if (item === value) {
             found = true;
-            return -1; // Stop iteration
+            return STOP_ITERATION; // Stop iteration
         }
     });
 

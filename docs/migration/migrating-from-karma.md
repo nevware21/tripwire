@@ -65,14 +65,14 @@ still kept in `internal/benchmark/karma/` for the benchmark:
 | `exclude` | `--ignore <glob>` |
 | `preprocessors` | nothing -- there is no preprocessor stage |
 | `karmaTypescriptConfig.tsconfig` | `--project` / `-p` (alias `--ts-project`) |
-| `karmaTypescriptConfig.compilerOptions` | `tsconfig` as an **object** in `.tripwirerc`, layered over the project |
+| `karmaTypescriptConfig.compilerOptions` | `tsconfig` as an **object** in `.tripwirerc`, layered over the project. The tests are compiled to the `target` it or the tsconfig names, so an ES5 run stays one |
 | `karmaTypescriptConfig.bundlerOptions` | nothing -- bundling is built in; `--no-bundle` serves one request per module instead |
 | `karmaTypescriptConfig.coverageOptions.instrumentation` | `--coverage` |
-| `karmaTypescriptConfig.coverageOptions.exclude` | `--coverage-src <glob>` to say where sources are; `--ignore` for files |
-| `karmaTypescriptConfig.reports` | `--coverage-reporter <name>` |
+| `karmaTypescriptConfig.coverageOptions.exclude` | `--coverage-exclude <glob>`, with each regular expression written as a glob. Not `--ignore`, which chooses the test files that run. Files named `*.test.*` or `*.spec.*` need none: they are never counted |
+| `karmaTypescriptConfig.reports` | `--coverage-reporter <name>`, and `--coverage-dir <path>` for a report's `directory`. `coverage-final.json` is always written |
 | `browsers: ["ChromeHeadless"]` | the default -- `--target browser` launches headless via puppeteer |
-| `customLaunchers` with Chrome `flags` | built in; the runner already passes `--disable-web-security`, `--disable-site-isolation-trials`, `--no-sandbox` and proxy bypasses |
-| `CHROME_BIN` / resolving puppeteer's Chrome | automatic |
+| `customLaunchers` with Chrome `flags` | `--browser-arg=<flag>`, once for each (`browserArgs` in a config file). The runner already passes `--disable-web-security`, `--disable-site-isolation-trials`, `--no-sandbox` and proxy bypasses |
+| `CHROME_BIN` / resolving puppeteer's Chrome | automatic; `PUPPETEER_EXECUTABLE_PATH` names another Chrome |
 | `browsers: []` + manual capture | `--browser-launch open` (opens your browser) or `manual` (prints a URL) |
 | `reporters: ["spec"]` | `--reporter spec` (the default) |
 | `reporters: ["progress", "dots"]` | `--reporter progress` / `--reporter dot` |
@@ -83,7 +83,8 @@ still kept in `internal/benchmark/karma/` for the benchmark:
 | `port` | nothing -- the server listens on a free port chosen at startup and prints the URL |
 | `basePath` | run the CLI from that directory, or make the glob relative to it |
 | `logLevel` | `--verbose` (HTTP request log only -- it prints each request the embedded server answers; there is no general log level) |
-| `captureTimeout`, `browserNoActivityTimeout` | no equivalent needed -- there is no separate browser to capture |
+| `browserNoActivityTimeout` | `--browser-no-activity-timeout <ms>`, 30000 by default as in Karma. It ends a run whose page is stuck; a test that only waits is not |
+| `captureTimeout`, `browserDisconnectTimeout`, `browserDisconnectTolerance` | no equivalent needed -- there is no separate browser to capture |
 | `plugins: [...]` | nothing -- there are no plugins |
 | `client.mocha` options | `--timeout`, `--slow`, `--retries`, `--grep`, `--bail` |
 | `proxies` | `--server-root` for static files |
@@ -130,7 +131,23 @@ is how an interactive session ends with an exit code, where Karma's `singleRun: 
 
 Coverage is collected on puppeteer launches. Use `--coverage-src` to point at your sources so files
 that no test imported still appear in the report at zero, which is what `karma-typescript`'s
-whole-program instrumentation gave you by default.
+whole-program instrumentation gave you by default. Files named `*.test.*` or `*.spec.*` are never
+counted. Name any other to leave out with `--coverage-exclude`.
+
+### Merging several runs
+
+Each run writes `coverage/<target>/coverage-final.json`, in terms of the source files, which is what
+`karma-typescript`'s `json` report was for: `nyc merge`, or `merge-coverage` from
+`@nevware21/coverage-tools`, can add it to the other targets'. Karma configs that each named a
+`directory` of their own map to a `--coverage-dir` each. Two runs of the *same* target need one, or the
+second replaces the first:
+
+```diff
+- "test:browser": "karma start karma.browser.conf.js --single-run",
+- "test:browser_esnext": "karma start karma.browser.esnext.conf.js --single-run",
++ "test:browser": "tripwire --target browser --coverage -p test/tsconfig.json \"test/**/*.test.ts\"",
++ "test:browser_esnext": "tripwire --target browser --coverage --coverage-dir coverage/esnext -p test/tsconfig.esnext.json \"test/**/*.test.ts\"",
+```
 
 ## 6. What has no equivalent
 
@@ -152,6 +169,13 @@ whole-program instrumentation gave you by default.
 
 - **No browser capture step.** Karma starts a server, launches a browser, waits for it to connect,
   then runs. Tripwire launches, navigates and runs, so `captureTimeout` has nothing to time out.
+- **A page that reloads or leaves fails the run, saying so.** Karma's message for it is `Some of your
+  tests did a full page reload!`; tripwire names the test that was running, too. See
+  [when the page cannot finish](../test-runner.md#when-the-page-cannot-finish).
+- **Node's modules are not stood in for.** `karma-typescript` bundled browser versions of `path`,
+  `util`, `buffer` and others. Tripwire uses a package of the module's own name if the project has
+  installed one (`npm install --save-dev util events buffer`), and requiring any other throws where it
+  is reached. See [modules in the browser](../test-runner.md#modules-in-the-browser-and-the-worker).
 - **Type errors do not fail the run by default.** `karma-typescript` reported them; tripwire
   transpiles only unless you pass `--type-check`. Add it to keep the old behaviour.
 - **The same files run on every target.** One glob, three targets. Under Karma the browser and
@@ -168,7 +192,9 @@ whole-program instrumentation gave you by default.
 3. Move `karmaTypescriptConfig.tsconfig` to `--project`.
 4. Move `files` patterns to the CLI glob, and `exclude` to `--ignore`.
 5. Delete any hand-written worker adapter and its `served: true` entry.
-6. Add `--coverage` if you had instrumentation on, plus `--coverage-src` for your source glob.
+6. Add `--coverage` if you had instrumentation on, plus `--coverage-src` for your source glob,
+   `--coverage-exclude` for what `coverageOptions.exclude` named, and a `--coverage-dir` for each of
+   several runs of one target.
 7. Add `--type-check` if you relied on `karma-typescript` failing the build on type errors.
 8. Delete `karma.conf.js` and any `tsconfig` written only for it.
 9. Run once with `--show-files` to confirm the glob matches what Karma's `files` did.
@@ -195,7 +221,7 @@ For automated migrations. Every entry is derived from the tables above.
     "exclude": "--ignore",
     "basePath": "the directory the CLI is run from",
     "browsers": "--target browser (headless by default)",
-    "customLaunchers": null,
+    "customLaunchers": "--browser-arg for each Chrome flag (browserArgs in a config file)",
     "autoWatch": "--watch",
     "singleRun": "the default",
     "reporters": "--reporter",
@@ -204,14 +230,14 @@ For automated migrations. Every entry is derived from the tables above.
     "hostname": "--bind-address, plus --allowed-host <hostname> when the browser reaches the server by a name that is not this machine's own",
     "logLevel": "--verbose (HTTP request log only; there is no general log level)",
     "captureTimeout": null,
-    "browserNoActivityTimeout": null,
+    "browserNoActivityTimeout": "--browser-no-activity-timeout (30000 by default, as in Karma)",
     "proxies": "--server-root",
     "karmaTypescriptConfig.tsconfig": "--project",
-    "karmaTypescriptConfig.compilerOptions": "the tsconfig object field in .tripwirerc",
+    "karmaTypescriptConfig.compilerOptions": "the tsconfig object field in .tripwirerc, whose target is the one the tests are compiled to",
     "karmaTypescriptConfig.bundlerOptions": null,
     "karmaTypescriptConfig.coverageOptions.instrumentation": "--coverage",
-    "karmaTypescriptConfig.coverageOptions.exclude": "--coverage-src and --ignore",
-    "karmaTypescriptConfig.reports": "--coverage-reporter"
+    "karmaTypescriptConfig.coverageOptions.exclude": "--coverage-exclude, with each regular expression written as a glob; files named *.test.* or *.spec.* are never counted",
+    "karmaTypescriptConfig.reports": "--coverage-reporter, and --coverage-dir for a report's directory; coverage-final.json is always written"
   },
   "browserLaunchModes": { "puppeteer": "default, headless", "open": "--browser-launch open", "manual": "--browser-launch manual, prints a URL for any browser or device" },
   "typeCheck": { "default": false, "flag": "--type-check", "note": "karma-typescript reported type errors; tripwire transpiles only unless asked" },

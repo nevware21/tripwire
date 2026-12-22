@@ -263,28 +263,19 @@ export function useSuite(suite: ITestSuite, callback: SuiteFn): void | IPromise<
     slot.context = previousContext;
 }
 
-function _runSpec(suite: ITestSuite, callback: SuiteFn): void | IPromise<void> {
+function _runSpec(suite: ITestSuite, callback: SuiteFn): void {
     let context = _getRootContext();
     let suiteCtx = _createSuiteRunContext(suite);
-    let isAsync = false;
 
     context.add(suite);
     try {
-        let result = fnCall(callback, suiteCtx);
-        if (isPromiseLike(result)) {
-            isAsync = true;
-            // Removed by identity rather than popped: several asynchronous definitions can be pending at
-            // once and settle in any order, so the suite on top of the stack when this one settles is
-            // not necessarily this one. Popping it would close another definition's suite and leave this
-            // suite current, so later declarations would be nested under it.
-            return doFinally(result, function() {
-                context.rm(suite);
-            }) as IPromise<void>;
-        }
+        // As in Mocha, the suite is closed as the callback returns, and a promise it returns is not waited
+        // for: what an async callback declares after its first await is declared wherever declarations go
+        // by then. Holding the suite open until the promise settled nested every later describe -- of this
+        // file and of the next -- under it, and ran its hooks for their tests too.
+        fnCall(callback, suiteCtx);
     } finally {
-        if (!isAsync) {
-            context.rm(suite);
-        }
+        context.rm(suite);
     }
 }
 
@@ -292,36 +283,36 @@ function _runSpec(suite: ITestSuite, callback: SuiteFn): void | IPromise<void> {
  * Define a test suite (Mocha/Jasmine style)
  * @internal
  */
-function _describeFn(description: string, specDefinitions: SuiteFn): void | IPromise<void> {
+function _describeFn(description: string, specDefinitions: SuiteFn): void {
     const parent = _getCurrentSuite();
     const suite = _createSuite(description, parent);
     parent.suites.push(suite);
 
-    return _runSpec(suite, specDefinitions);
+    _runSpec(suite, specDefinitions);
 }
 
 /**
  * Define a test suite that should be the only one to run
  */
-_describeFn.only = function (description: string, specDefinitions: SuiteFn): void | IPromise<void> {
+_describeFn.only = function (description: string, specDefinitions: SuiteFn): void {
     const parent = _getCurrentSuite();
     const suite = _createSuite(description, parent);
     suite.only = true;
     parent.suites.push(suite);
 
-    return _runSpec(suite, specDefinitions);
+    _runSpec(suite, specDefinitions);
 };
 
 /**
  * Skip a test suite
  */
-_describeFn.skip = function (description: string, specDefinitions: SuiteFn): void | IPromise<void> {
+_describeFn.skip = function (description: string, specDefinitions: SuiteFn): void {
     const parent = _getCurrentSuite();
     const suite = _createSuite(description, parent);
     suite.skip = true;
     parent.suites.push(suite);
 
-    return _runSpec(suite, specDefinitions);
+    _runSpec(suite, specDefinitions);
 };
 
 /**

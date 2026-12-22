@@ -6,7 +6,7 @@
  * Licensed under the MIT license.
  */
 
-import { arrForEach, arrSlice, asString, isFunction, isStrictUndefined, objDefine, objKeys } from "@nevware21/ts-utils";
+import { arrForEach, arrSlice, asString, isFunction, isPromiseLike, isStrictUndefined, objDefine, objKeys } from "@nevware21/ts-utils";
 import { IAssertScope } from "../interface/IAssertScope";
 import { _isBannedProperty } from "./_banned";
 import { _blockLength } from "./_blockLength";
@@ -51,6 +51,13 @@ export function _handleResult<T>(result: T, scope: IAssertScope, funcName?: stri
     if (isStrictUndefined(result)) {
         scope.that = scope.newInst();
         return scope.that as any;
+    }
+
+    // A promise, as an asynchronous `or()` returns, is handed back as it is: there is nothing to chain
+    // on until it settles, and a copy of its own keys would leave out the `then` its prototype gives it.
+    // The scope keeps its instance, which is what the promise settles to
+    if (isPromiseLike(result) && !_isAssertInst(result)) {
+        return result;
     }
 
     scope.that = result;
