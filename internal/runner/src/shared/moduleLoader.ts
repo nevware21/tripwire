@@ -11,7 +11,7 @@
  * (Web Worker) test targets. Modules are served as real, individually-fetchable network
  * resources (real `<script>` tags / `importScripts()` URLs) rather than eval'd from an
  * inlined JSON payload -- each module's wrapped source (see `../execute/moduleAssets.ts`)
- * calls `__tripwireDefine__(id, factory)` to register itself into a registry when its script
+ * calls `__tripwireDefine__(id, factory, requires)` to register itself into a registry when its script
  * loads; `createRequire()` implements the same synchronous, cache-on-first-require CommonJS
  * semantics tests depend on, pulling factories from that registry instead of compiling source
  * text via `new Function(...)`.
@@ -38,10 +38,14 @@ export interface ILoaderContext {
  * The registry has no prototype, nor has the one frame.html creates for the browser target before
  * this runs: an id is only ever an entry, so `__proto__` is stored rather than replacing the
  * registry's prototype, and no id names one of `Object.prototype`'s methods.
+ *
+ * A module is defined with what each module it requires is registered as, by the name it has it by, which
+ * is kept on its factory.
  */
 export function installDefineRegistry(scope: any): Record<string, Function> {
     scope.__tripwireModules__ = scope.__tripwireModules__ || objCreate(null);
-    scope.__tripwireDefine__ = scope.__tripwireDefine__ || function(id: string, factory: Function) {
+    scope.__tripwireDefine__ = scope.__tripwireDefine__ || function(id: string, factory: any, requires?: Record<string, string>) {
+        factory.requires = requires;
         scope.__tripwireModules__[id] = factory;
     };
 
@@ -50,7 +54,8 @@ export function installDefineRegistry(scope: any): Record<string, Function> {
 
 /**
  * Creates a synchronous `require(id)` function backed by a registry of already-loaded
- * `__tripwireDefine__`-registered factories, rather than compiling source text.
+ * `__tripwireDefine__`-registered factories, rather than compiling source text. Each module's own
+ * `require` takes the names it has the others by, as well as what they are registered as.
  */
 export function createRequire(factories: Record<string, Function>, ctx: ILoaderContext): (id: string) => any {
     // Without a prototype, as the registry is (see installDefineRegistry)
@@ -73,7 +78,7 @@ export function createRequire(factories: Record<string, Function>, ctx: ILoaderC
             throw error;
         }
 
-        const factory = factories[id];
+        const factory: any = factories[id];
         if (!isFunction(factory)) {
             throw new TripwireError("Invalid module factory in registry: " + id, { id: id });
         }
@@ -84,9 +89,10 @@ export function createRequire(factories: Record<string, Function>, ctx: ILoaderC
 
         const dirPos = id.lastIndexOf("/");
         const dirname = dirPos !== -1 ? id.substring(0, dirPos) : "/";
+        const requires = factory.requires || {};
 
         try {
-            factory((dep: string) => _load(dep, id), module, module.exports, ctx.global, ctx.globalThis, ctx.window, ctx.self, id, dirname);
+            factory((dep: string) => _load(objHasOwnProperty(requires, dep) ? requires[dep] : dep, id), module, module.exports, ctx.global, ctx.globalThis, ctx.window, ctx.self, id, dirname);
             loaded = true;
         } finally {
             if (!loaded) {

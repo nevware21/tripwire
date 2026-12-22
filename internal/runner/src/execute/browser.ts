@@ -13,8 +13,9 @@ import { spawn } from "child_process";
 import { brightCyan, cyan } from "@nevware21/chromacon";
 import { runnerNow } from "../shared/timers";
 import { _startBrowserRunnerSession } from "./browserRunner";
+import { _logLine } from "./runLog";
 
-export type IBrowserWorkerModuleGraph = { modules: Record<string, string>, entryIds: string[], tripwireModuleId: string, coverageOnlyIds: string[], moduleUrls: Record<string, string>, rawAssets: Record<string, string>, elapsedMs: number };
+export type IBrowserWorkerModuleGraph = { modules: Record<string, string>, requires: Record<string, Record<string, string>>, entryIds: string[], tripwireModuleId: string, coverageOnlyIds: string[], moduleUrls: Record<string, string>, rawAssets: Record<string, string>, elapsedMs: number };
 
 /**
  * The pieces `execute.ts` owns (file discovery + graph building) that the interactive server
@@ -61,7 +62,7 @@ function _openExternalBrowser(url: string) {
         });
         child.unref();
     } catch (e) {
-        console.log(cyan("Unable to auto-open browser. Open this URL manually:"), brightCyan(url));
+        _logLine(cyan("Unable to auto-open browser. Open this URL manually:"), brightCyan(url));
     }
 }
 
@@ -70,14 +71,14 @@ export async function _runInteractiveBrowserTarget(target: string, graphBuilders
     const session = await _startBrowserRunnerSession(graphBuilders, parsed);
     const targetUrl = _getRunnerUiUrl(session.server.url || "", target === "worker" ? "worker" : "browser");
 
-    console.log("Runner URL: " + targetUrl);
+    _logLine("Runner URL: " + targetUrl);
 
     if (launchMode === "open") {
-        console.log("Opening browser via OS default handler...");
+        _logLine("Opening browser via OS default handler...");
         _openExternalBrowser(targetUrl);
-        console.log("If the browser did not open, use this URL: " + targetUrl);
+        _logLine("If the browser did not open, use this URL: " + targetUrl);
     } else {
-        console.log("Open this URL in your browser to start the run: " + targetUrl);
+        _logLine("Open this URL in your browser to start the run: " + targetUrl);
     }
 
     try {

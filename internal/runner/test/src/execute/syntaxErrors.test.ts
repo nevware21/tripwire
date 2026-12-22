@@ -13,7 +13,7 @@ import * as ts from "typescript";
 import { assert } from "@nevware21/tripwire";
 import { _findInlineMap } from "../../../src/execute/inlineMap";
 import { _arrowPlace, _syntaxArrow, IServedModule } from "../../../src/execute/stackPositions";
-import { _findSyntaxError, _servedSyntaxError } from "../../../src/execute/syntaxErrors";
+import { _compileSyntaxError, _findSyntaxError, _servedSyntaxError } from "../../../src/execute/syntaxErrors";
 
 // The syntax error is on line 5, and the compiled text has lines the file does not
 const BROKEN_TS = [
@@ -80,6 +80,23 @@ describe("execute syntax errors", () => {
             assert.equal(_syntaxArrow({ file: file, line: 9, column: 3, code: "compiled" }, () => null), file + ":9:3\ncompiled\n  ^", "as it is, without a place in the file");
             assert.equal(_syntaxArrow({ file: file, line: 9, column: 3, code: "compiled" }, () => file + ":7:1"), file + ":7:1", "a line the file does not have");
             assert.equal(_syntaxArrow({ file: "evalmachine.<anonymous>", line: 1, column: 7, code: "const = 5;" }), "evalmachine.<anonymous>:1:7\nconst = 5;\n      ^");
+        });
+    });
+
+    describe("_compileSyntaxError", () => {
+        it("says what the compiler could not compile a file for, as the node target does", () => {
+            const file = path.join(dir, "a.test.ts");
+            const error = new SyntaxError("'}' expected. (TS1005)");
+            error.stack = file + ":3\n\tcode\n\t  ^\n\nSyntaxError: '}' expected. (TS1005)";
+
+            assert.equal(_compileSyntaxError(error, file.replace(/\\/g, "/")),
+                "Failed to load '" + file + "'\n" + file + ":3:4\n\tcode\n\t  ^\n\nSyntaxError: '}' expected. (TS1005)");
+        });
+
+        it("has nothing to say of any other error, or of one with no place", () => {
+            assert.isNull(_compileSyntaxError(new Error("ENOENT: no such file"), "a.ts"));
+            assert.isNull(_compileSyntaxError(new SyntaxError("Unexpected token"), "a.ts"));
+            assert.isNull(_compileSyntaxError(null, "a.ts"));
         });
     });
 

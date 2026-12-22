@@ -10,8 +10,9 @@ import * as fs from "fs";
 import * as path from "path";
 import { spawnSync } from "child_process";
 import { createRequire } from "module";
-import { arrForEach, arrIndexOf, arrMap, arrSome, isFunction, isNumber, isString, objAssign, objForEachKey } from "@nevware21/ts-utils";
+import { arrFind, arrForEach, arrIndexOf, arrMap, arrSome, isFunction, isNumber, isString, objAssign, objForEachKey, strSplit, strSubstring } from "@nevware21/ts-utils";
 import { ICompileHookOptions } from "@nevware21/tripwire";
+import { _isTypeScriptFile } from "../internal/containsTypeScript";
 import { _markUserError, _userError } from "../internal/userError";
 import {
     buildInfoPath, checkProgramManifest, createProgramManifest, emitCacheKey, getCacheDir, IProgramManifest, pruneEmitCache,
@@ -614,6 +615,8 @@ function _emitTypeScriptWithProgram(filePath: string, cwd: string, includeSource
     entry.compilerOptions.inlineSourceMap = includeSourceMap;
     entry.compilerOptions.inlineSources = includeSourceMap;
 
+    _throwOnSyntaxError(ts, program.getSyntacticDiagnostics(sourceFile));
+
     program.emit(sourceFile, (fileName: string, text: string, _bom?: boolean, _onError?: (message: string) => void, sourceFiles?: any[]) => {
         if (!/\.js$/i.test(fileName)) {
             return;
@@ -636,6 +639,57 @@ function _emitTypeScriptWithProgram(filePath: string, cwd: string, includeSource
 
     entry.emittedCache[fileKey] = outputText || "";
     return outputText;
+}
+
+/**
+ * Throws the first syntax error of a file, if it has one, as `tsc` and ts-node do whether or not they check
+ * types. TypeScript emits something for any text, and what it makes of a broken one can run: a file that lost
+ * one `});`, or that still has the marks of a merge conflict, passed without the tests it had lost.
+ *
+ * The error's stack starts as Node starts that of its own (see _arrowPlace), with the file, the line and a
+ * caret, and has no frames: they would be the compiler's.
+ * @param diagnostics - What TypeScript says of the file, of which only what has a place in it is used: the rest
+ * is of the project's options, which `--type-check` reports.
+ */
+function _throwOnSyntaxError(ts: any, diagnostics: any[]): void {
+    const found = arrFind(diagnostics || [], (diagnostic: any) => !!diagnostic.file && diagnostic.category === ts.DiagnosticCategory.Error);
+    if (!found) {
+        return;
+    }
+
+    const place = ts.getLineAndCharacterOfPosition(found.file, found.start || 0);
+    const code = strSplit(found.file.text, /\r\n|[\n\r\u2028\u2029]/)[place.line] || "";
+    let message = ts.flattenDiagnosticMessageText(found.messageText, "\n") + " (TS" + found.code + ")";
+
+    // Where the bracket is that was never closed, as the error itself is at the end of the file
+    arrForEach(found.relatedInformation || [], (related: any) => {
+        if (related.file) {
+            const at = ts.getLineAndCharacterOfPosition(related.file, related.start || 0);
+            message += "\n    " + ts.flattenDiagnosticMessageText(related.messageText, "\n").replace(/\.$/, "") + ": " +
+                path.resolve(related.file.fileName) + ":" + (at.line + 1) + ":" + (at.character + 1);
+        }
+    });
+
+    const error = new SyntaxError(message);
+    error.stack = path.resolve(found.file.fileName) + ":" + (place.line + 1) + "\n" + code + "\n" +
+        strSubstring(code, 0, place.character).replace(/[^\t]/g, " ") + "^\n\nSyntaxError: " + message;
+
+    throw error;
+}
+
+/**
+ * Compiles a file on its own, or throws its syntax error (see {@link _throwOnSyntaxError}).
+ */
+function _transpileModule(ts: any, source: string, compilerOptions: any, fileName: string): string {
+    const transpiled = ts.transpileModule(source, {
+        compilerOptions: compilerOptions,
+        fileName: fileName,
+        reportDiagnostics: true
+    });
+
+    _throwOnSyntaxError(ts, transpiled.diagnostics);
+
+    return transpiled.outputText || "";
 }
 
 /**
@@ -809,7 +863,7 @@ function _createCheckedProgram(ts: any, rootNames: string[], compilerOptions: an
  * `declare global` block is the only thing that makes `describe` and `it` exist for every test file.
  */
 export function _isGlobalScopeFile(fileName: string): boolean {
-    if (/\.d\.tsx?$/i.test(fileName)) {
+    if (/\.d\.(?:tsx?|[cm]ts)$/i.test(fileName)) {
         return true;
     }
 
@@ -860,7 +914,7 @@ export function _resolveCheckRoots(projectFileNames: string[], scopeFiles: strin
     const seen: { [key: string]: boolean } = {};
 
     arrForEach(scopeFiles, (fileName) => {
-        if (!/\.tsx?$/i.test(fileName)) {
+        if (!_isTypeScriptFile(fileName)) {
             return;
         }
 
@@ -1146,6 +1200,9 @@ export function registerTypeScriptHook(projectPath: string, cwd: string, checkDi
             return null;
         }
 
+        // Before anything is emitted, and so cached
+        _throwOnSyntaxError(ts, activeProgram.getSyntacticDiagnostics(sourceFile));
+
         let outputText: string | null = null;
         const sourceFileName = _normalizePath(sourceFile.fileName);
         activeProgram.emit(sourceFile, (fileName: string, text: string, _bom?: boolean, _onError?: (message: string) => void, sourceFiles?: any[]) => {
@@ -1179,12 +1236,7 @@ export function registerTypeScriptHook(projectPath: string, cwd: string, checkDi
             }
         }
 
-        const transpiled = ts.transpileModule(source, {
-            compilerOptions: isolatedOptions,
-            fileName: filename
-        });
-
-        const outputText = transpiled.outputText || "";
+        const outputText = _transpileModule(ts, source, isolatedOptions, filename);
         if (key && outputText) {
             writeEmitCache(cacheDir, key, outputText);
         }
@@ -1242,6 +1294,10 @@ export function registerTypeScriptHook(projectPath: string, cwd: string, checkDi
     extensionRegistry[".ts"] = function(module: any, filename: string) {
         const cacheKey = _normalizePath(filename);
         let outputText: string | null | undefined = emittedCache[cacheKey];
+
+        // Of an earlier round of --watch: the places of an error in the file as it now is are not in that
+        delete _compiledFiles[_compiledKey(filename)];
+
         if (!outputText) {
             if (isolated) {
                 outputText = _emitIsolated(filename);
@@ -1251,13 +1307,7 @@ export function registerTypeScriptHook(projectPath: string, cwd: string, checkDi
 
             if (!outputText) {
                 // eslint-disable-next-line security/detect-non-literal-fs-filename
-                const source = fs.readFileSync(filename, "utf8");
-                const transpiled = ts.transpileModule(source, {
-                    compilerOptions,
-                    fileName: filename
-                });
-
-                outputText = transpiled.outputText;
+                outputText = _transpileModule(ts, fs.readFileSync(filename, "utf8"), compilerOptions, filename);
             }
             emittedCache[cacheKey] = outputText || "";
         }
@@ -1283,10 +1333,7 @@ function _transpile(filePath: string, source: string, cwd: string, withMap: bool
     const configPath = _findProject(filePath, cwd, projectPath);
     const project = configPath ? _readProject(ts, configPath) : null;
 
-    return ts.transpileModule(source, {
-        compilerOptions: _buildCompilerOptions(ts, project ? project.options : null, overrides, cwd, withMap),
-        fileName: filePath
-    }).outputText;
+    return _transpileModule(ts, source, _buildCompilerOptions(ts, project ? project.options : null, overrides, cwd, withMap), filePath);
 }
 
 export function transpileTypeScriptSource(filePath: string, source: string, cwd: string, projectPath?: string, tsconfigOverrides?: { [key: string]: any }): string {

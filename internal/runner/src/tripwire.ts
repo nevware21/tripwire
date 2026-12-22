@@ -11,6 +11,7 @@ import { loadConfig } from "./config/loader";
 import { _createBrowserWorkerModuleGraph, _execute } from "./execute/execute";
 import { IGraphWorkerResult } from "./execute/graphWorker";
 import { _registerTypeScriptHook } from "./execute/compile";
+import { _setRunLog } from "./execute/runLog";
 import { runCoverageReport } from "./codecov/nodeCoverageReport";
 import { _parseArgs, _REPORTER_NAMES } from "./cli/parseArgs";
 import { _reportCliError, _setDebugStack, _wantsDebugStack } from "./cli/errorReport";
@@ -141,7 +142,7 @@ function _loadTripwire(cwd: string, projectPath?: string, tsconfigOverrides?: { 
 
 function _printUsage() {
     console.log("tripwire [options] <glob...>");
-    console.log("  With no arguments at all, runs the test files the config file's \"spec\" names.");
+    console.log("  With no arguments at all, runs the test files the config file's \"spec\" names, and fails when it names none.");
     console.log("");
     console.log("Options:");
     console.log("  -p, --project <tsconfig.json> TypeScript project file (default: ./tsconfig.json)");
@@ -212,8 +213,9 @@ function _printUsage() {
     console.log("  -s, --slow <ms>             Mark tests slower than the threshold");
     console.log("  -t, --timeout <ms>          Set timeout for each test");
     console.log("  --retries <count>           Set retries for each test");
-    console.log("  -g, --grep <pattern>        Run tests matching pattern");
-    console.log("  -f, --fgrep <text>          Run tests containing text");
+    console.log("  -g, --grep <pattern>        Run tests whose title matches the regular expression, and its case;");
+    console.log("                               /pattern/i ignores the case");
+    console.log("  -f, --fgrep <text>          Run tests whose title contains text, in the same case");
     console.log("  --invert                    Invert grep/fgrep matches");
     console.log("  --ignore <glob>             Exclude files matching glob");
     console.log("  -b, --bail                  Abort on first test failure");
@@ -351,6 +353,12 @@ export async function runCli(args: string[]) {
 
     if (parsed.help) {
         _printUsage();
+        if (parsed.noTests) {
+            // Beneath the help, where it is seen
+            console.error("\nNo tests to run: give their files, as in tripwire \"test/**/*.test.ts\", or name them with \"spec\" in the config file.");
+            return 1;
+        }
+
         return 0;
     }
 
@@ -390,6 +398,7 @@ export function _graphWorkerEntry(): void {
         // Module state, and this thread has its own copy of every module -- what the parent set on
         // its copy is not visible here.
         _setGraphTypeCheck(!!workerData.typeCheck);
+        _setRunLog(workerData.parsed && workerData.parsed.reporter);
 
         _post({
             ok: true,

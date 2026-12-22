@@ -29,6 +29,10 @@ const ENUMS = "export const enum Color {\n    Red = 1,\n    Green = 2\n}\n";
 const MAIN = "import { Color } from \"./enums\";\nexport const red: number = Color.Red;\n";
 const TYPE_ERROR = "export const count: number = \"not a number\";\n";
 
+// TypeScript emits something for each of these, which runs without what the file lost
+const UNCLOSED = "export const tests: string[] = [];\nfunction suite(fn: () => void) {\n    fn();\n}\nsuite(() => {\n    tests.push(\"one\");\n";
+const CONFLICT = "export const tests: string[] = [];\n<<<<<<< HEAD\ntests.push(\"ours\");\n=======\ntests.push(\"theirs\");\n>>>>>>> other\n";
+
 function _configWith(extra: any): any {
     return { compilerOptions: TS_CONFIG.compilerOptions, ...extra };
 }
@@ -281,6 +285,82 @@ describe("tsCompile projects", function () {
             }
 
             assert.includes(transpileTypeScriptSource(path.join(dir, "main.ts"), MAIN, dir), "require(\"./enums\")");
+        });
+    });
+
+    describe("a syntax error", () => {
+        function check(error: any, file: string, line: number, code: string, message: string) {
+            assert.isInstanceOf(error, SyntaxError);
+            assert.equal(error.message.split("\n")[0], message);
+            assert.equal(error.stack.split("\n").slice(0, 2).join("\n"), file + ":" + line + "\n" + code, "in the form Node gives its own");
+            assert.match(error.stack.split("\n")[2], /^\s*\^$/);
+            assert.equal(error.stack.split("\n").slice(3).join("\n"), "\nSyntaxError: " + error.message, "with no frames, as they are the compiler's");
+            assert.isFalse(_isUserError(error), "it is of a file, which whoever loads it names");
+        }
+
+        it("is thrown rather than what TypeScript makes of the file, for an unclosed bracket and a merge conflict", () => {
+            const dir = makeProject({ "enums.ts": ENUMS, "unclosed.ts": UNCLOSED, "conflict.ts": CONFLICT, "main.ts": MAIN });
+            const unclosed = path.join(dir, "unclosed.ts");
+            const conflict = path.join(dir, "conflict.ts");
+
+            [ transpileTypeScriptSource, transpileTypeScriptSourceWithMap ].forEach((transpile) => {
+                const error = _caught(() => transpile(unclosed, UNCLOSED, dir));
+                check(error, unclosed, 7, "", "'}' expected. (TS1005)");
+                assert.equal(error.message.split("\n")[1], "    The parser expected to find a '}' to match the '{' token here: " + unclosed + ":5:13");
+
+                check(_caught(() => transpile(conflict, CONFLICT, dir)), conflict, 2, "<<<<<<< HEAD", "Merge conflict marker encountered. (TS1185)");
+                assert.includes(transpile(path.join(dir, "main.ts"), MAIN, dir), "1 /* Color.Red */", "the project's other files compile");
+            });
+        });
+
+        it("is thrown for a file compiled on its own, and for one whose project cannot be read", () => {
+            const dir = makeProject({}, "{");
+            const file = path.join(dir, "notOnDisk.ts");
+
+            check(_caught(() => transpileTypeScriptSource(file, UNCLOSED, dir)), file, 7, "", "'}' expected. (TS1005)");
+            check(_caught(() => transpileTypeScriptSource(file, "\tconst = 5;\n", dir)), file, 1, "\tconst = 5;", "Variable declaration expected. (TS1134)");
+        });
+
+        it("is thrown by each way the hook compiles a file, and is not cached", () => {
+            const ways: { [name: string]: any } = { program: undefined, isolated: { isolatedTranspile: true }, uncached: { emitCache: false } };
+
+            Object.keys(ways).forEach((name) => {
+                const dir = makeProject({ "good.ts": "export const good: number = 1;\n", "bad.ts": CONFLICT });
+                const bad = path.join(dir, "bad.ts");
+
+                // The second run reads what the first cached
+                for (let round = 0; round < 2; round++) {
+                    hookSession(dir, () => {
+                        assert.equal(load(dir, "good.ts").good, 1, name);
+                        check(_caught(() => load(dir, "bad.ts")), bad, 2, "<<<<<<< HEAD", "Merge conflict marker encountered. (TS1185)");
+                        assert.isNull(getCompiledFile(bad), name + ": it has no compiled text to look a place up in");
+                    }, false, undefined, ways[name]);
+                }
+
+                fs.writeFileSync(bad, "export const tests: string[] = [ \"mended\" ];\n", "utf8");
+                hookSession(dir, () => assert.deepEqual(load(dir, "bad.ts").tests, [ "mended" ], name), false, undefined, ways[name]);
+            });
+        });
+
+        it("forgets what a file compiled to before it was broken", () => {
+            const dir = makeProject({ "main.ts": "export const value: number = 1;\n" });
+            const file = path.join(dir, "main.ts");
+
+            hookSession(dir, () => load(dir, "main.ts"));
+            assert.isObject(getCompiledFile(file));
+
+            fs.writeFileSync(file, "\n\nconst = 5;\n", "utf8");
+            check(_caught(() => hookSession(dir, () => load(dir, "main.ts"))), file, 3, "const = 5;", "Variable declaration expected. (TS1134)");
+            assert.isNull(getCompiledFile(file));
+        });
+
+        it("is not what an error of its types is, nor a problem of the project's options", () => {
+            const loose = TYPE_ERROR + "export const again = 1;\nlet count2 = 1;\nlet count2 = 2;\n";
+            const dir = makeProject({ "loose.ts": loose });
+            const odd = makeProject({ "loose.ts": loose }, { compilerOptions: { ...TS_CONFIG.compilerOptions, noSuchOption: true } });
+
+            assert.includes(transpileTypeScriptSource(path.join(dir, "loose.ts"), loose, dir), "exports.again = 1");
+            assert.includes(transpileTypeScriptSource(path.join(odd, "loose.ts"), loose, odd), "exports.again = 1");
         });
     });
 

@@ -142,6 +142,21 @@ describe("server api handlers", () => {
             assert.isTrue(res.ended);
         });
 
+        it("prints what the page logs apart from the server's own lines, when the context does", async () => {
+            const { request, logged, send } = fakeRequest("POST", JSON.stringify({ entries: [{ message: "<testsuite>" }] }));
+            const printed: any[] = [];
+            request.context.logPage = (msg: any) => {
+                printed.push(msg);
+            };
+
+            const pending = logApiHandler(request);
+            send();
+            await pending;
+
+            assert.deepEqual(printed, ["<testsuite>"]);
+            assert.deepEqual(logged, []);
+        });
+
         it("accepts a single entry object", async () => {
             const { request, logged, send } = fakeRequest("POST", JSON.stringify({ level: "warn", message: "alone" }));
 

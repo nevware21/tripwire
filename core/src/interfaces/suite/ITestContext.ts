@@ -46,7 +46,9 @@ export interface ITestContext {
     /**
      * Gets or sets the current test timeout. When called without arguments, returns the current
      * timeout value. When called with a millisecond value, sets the timeout and resets the timer
-     * if the test is already running, then returns the context for method chaining.
+     * if the test is already running, then returns the context for method chaining. As in Mocha, it is
+     * the timeout of the test or the hook that sets it alone: set it for a whole suite, with its hooks,
+     * in the `describe` callback.
      * @example
      * ```typescript
      * // Getter usage

@@ -8,7 +8,7 @@
 
 import * as path from "path";
 import * as vm from "vm";
-import { arrForEach, asString } from "@nevware21/ts-utils";
+import { arrForEach, asString, strSubstring } from "@nevware21/ts-utils";
 import { _MODULE_PARAMS } from "./moduleAssets";
 import { _arrowPlace, _servedPlace, _syntaxArrow, IServedModule } from "./stackPositions";
 
@@ -57,6 +57,19 @@ export function _findSyntaxError(code: string): IModuleSyntaxError | null {
     }
 
     return null;
+}
+
+/**
+ * Says what the compiler could not compile a file for, as the node target says it, or `null` when that is
+ * something other than a syntax error with its place.
+ * @param error - What the compiler threw.
+ * @param moduleId - The file it was to compile.
+ */
+export function _compileSyntaxError(error: any, moduleId: string): string | null {
+    const stack = error && error.name === "SyntaxError" ? asString(error.stack) : "";
+    const arrow = _arrowPlace(stack);
+
+    return arrow ? "Failed to load '" + path.resolve(moduleId) + "'\n" + _syntaxArrow(arrow.place) + strSubstring(stack, arrow.length) : null;
 }
 
 /**

@@ -602,6 +602,26 @@
   and the watch goes on, as on the `browser` and `worker` targets, and fixing the file at fault runs
   the tests again, a helper's included. A mistake in the command, such as a pattern that matches
   nothing, still ends it.
+- **A TypeScript file with a syntax error fails the run.** TypeScript emits code even for a broken file,
+  and that code can run: one missing `});`, or an unresolved merge conflict, passed without the tests it
+  had lost. The error is now reported on every target, with or without `--type-check`, at its line in the
+  file, with where the unclosed bracket was opened.
+- **Runs that did not run their tests no longer pass.** `tripwire` with no arguments and no `spec` in its
+  config prints the help and exits 1. A reporter that throws as the run ends, or at a hook, fails the run,
+  where it hung, exited 0 or skipped the suite. On the `node` target, a `process.exit()` in a test fails
+  the run, as does a test with no time limit that, under `--no-server`, nothing can end any more.
+- **`--strict-type-check` counts `.mts` and `.cts` test files**, and `--type-check` checks them. They ran
+  unchecked, with no warning.
+- **`--grep` and `--fgrep` mind the case, as Mocha's do.** They ignored it, so `--invert` left out tests
+  that Mocha ran. `--grep "/pattern/i"` ignores it, there and in the config file's `grep`.
+- **`this.timeout()` and `this.slow()` in a hook or a test apply to it alone, as in Mocha.** They carried
+  over to what ran next, so a `beforeEach` that lifted its limit lifted that of its test.
+- **`--reporter xunit > results.xml` writes a valid file.** The CLI's own lines were mixed in with the
+  report. They now go to stderr with the `xunit`, `json`, `json-stream`, `tap`, `doc` and `markdown`
+  reporters.
+- **Browser and worker runs load the project's modules as they were written.** Text such as
+  `"require('./a')"` in a string was changed as though it were code, and a project with a
+  `core/src/index.ts` of its own had that loaded as tripwire.
 - **A syntax error in a browser or worker run is reported as one.** A script with a syntax error
   registers none of its modules, so the page could say only `Cannot find module` for tripwire's own,
   or in a worker, the error with no place. A puppeteer run now reports the syntax error, at its line
@@ -800,7 +820,7 @@
 ## Internal & Tooling
 
 - **Newer minimum versions of `@nevware21/ts-utils` and `@nevware21/ts-async`.** `@nevware21/tripwire`
-  and `@nevware21/tripwire-chai` now need `ts-utils` 0.21.1 or newer (it was 0.12.6 in 0.1.8) and
+  and `@nevware21/tripwire-chai` now need `ts-utils` 0.21.2 or newer (it was 0.12.6 in 0.1.8) and
   `ts-async` 0.7.0 or newer (it was 0.5.4); the runner moved with them.
 - **`core` calls the `ts-utils` helpers in place of built-in methods.** `strSplit`, `strSubstring`,
   `strLower`, `arrIndexOf`, `arrMap`, `isNumber`, `mathMax` and the like replace the native calls in

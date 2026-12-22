@@ -321,10 +321,10 @@ Jest flags with a tripwire equivalent:
 
 | Jest | Tripwire | Notes |
 |---|---|---|
-| *(positional)* `jest path/pattern` | *(positional)* `tripwire "test/**/*.test.ts"` | Jest's positional is a **regex** matched against paths; tripwire's is a **glob**. Required -- `tripwire` with no glob and no config `spec` prints help |
+| *(positional)* `jest path/pattern` | *(positional)* `tripwire "test/**/*.test.ts"` | Jest's positional is a **regex** matched against paths; tripwire's is a **glob**. Required -- `tripwire` with no glob and no config `spec` prints help and exits 1 |
 | `--testPathPattern <re>` | the positional glob | |
 | `--testPathIgnorePatterns <re>` | `--ignore <glob>` | Repeatable |
-| `--testNamePattern <re>`, **`-t`** | `--grep <re>`, `-g` | ⚠️ **Tripwire's `-t` is `--timeout`.** A leftover `jest -t "name"` becomes `tripwire -t "name"`, which fails with `Invalid value for --timeout`. `--fgrep`/`-f` matches literally; `--invert` negates |
+| `--testNamePattern <re>`, **`-t`** | `--grep <re>`, `-g` | ⚠️ **Tripwire's `-t` is `--timeout`.** A leftover `jest -t "name"` becomes `tripwire -t "name"`, which fails with `Invalid value for --timeout`. Jest's pattern ignores the case, where `--grep "name"` minds it: write `--grep "/name/i"`. `--fgrep`/`-f` matches literally; `--invert` negates |
 | `--testTimeout <ms>` | `--timeout <ms>`, `-t` | |
 | `--bail`, `-b` | `--bail`, `-b` | Boolean only -- Jest's `--bail=3` (fail after *n* suites) has no equivalent |
 | `--watch`, `--watchAll` | `--watch` | Watches the matched files (and, on `node`, what they `require`). No interactive key menu -- see section 8 |
@@ -424,7 +424,7 @@ Field mapping:
 | `testRegex` | `spec` | Convert the regex to a glob: `\\.test\\.ts$` → `"**/*.test.ts"` |
 | `testPathIgnorePatterns` | `ignore` | Globs, not regexes |
 | `rootDir`, `roots` | prefix the `spec` globs | There is no `<rootDir>` token |
-| `moduleFileExtensions` | the glob's extension list | `"test/**/*.{js,ts}"` |
+| `moduleFileExtensions` | a glob for each extension | `["test/**/*.js", "test/**/*.ts"]`. A list in braces, as in `*.{js,ts}`, is not expanded |
 | `testTimeout` | `timeout` | ms. **Default 2000**, where Jest's was 5000 |
 | `slowTestThreshold` | `slow` | ⚠️ Jest's is in **seconds**, tripwire's in **ms** |
 | `bail` | `bail` | Boolean; a number is not accepted |
@@ -684,8 +684,8 @@ of those claims against the code.
     "<positional path regex>": "the positional file glob (required unless a config file sets spec)",
     "--testPathPattern": "the positional file glob",
     "--testPathIgnorePatterns": "--ignore",
-    "--testNamePattern": "--grep or -g (never -t: tripwire's -t is --timeout)",
-    "-t": "--grep or -g",
+    "--testNamePattern": "--grep or -g, as /pattern/i to ignore the case as jest does (never -t: tripwire's -t is --timeout)",
+    "-t": "--grep or -g, as /pattern/i to ignore the case as jest does",
     "--testTimeout": "--timeout or -t",
     "--bail": "--bail (boolean; no failure-count argument)",
     "-b": "--bail",
