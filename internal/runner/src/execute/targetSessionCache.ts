@@ -9,6 +9,8 @@
 import * as fs from "fs";
 import * as path from "path";
 import { ITimerHandler, scheduleTimeoutWith } from "@nevware21/ts-utils";
+import { red } from "@nevware21/chromacon";
+import { _isUserError } from "../internal/userError";
 import { runnerTimers } from "../shared/timers";
 import { IBrowserWorkerModuleGraph } from "./browser";
 
@@ -230,6 +232,32 @@ export function _createTargetSessionCache<TSession>(builders: ITargetSessionBuil
         }
     }
 
+    /**
+     * Rebuilds a target after a change to one of its files. What the change broke -- a type error saved with
+     * `--type-check`, a file it no longer finds -- is only logged: there is no request here to fail, and
+     * nothing around the watcher's timer to catch it, so it would end the whole session. The last build stays
+     * the one that is watched, until the next change; a page loaded meanwhile is told why it cannot be built,
+     * by the build its request makes.
+     */
+    function _rebuildInBackground(entry: ICacheEntry<TSession>, target: InteractiveTarget): void {
+        try {
+            // Only pre-warm if the cache still considers this the live entry for the
+            // target -- if it's already been superseded (eg. an on-request rebuild beat
+            // this debounced callback to it), there's nothing left to pre-warm. Also skip
+            // if the entry is still fresh: a single save can surface as more than one raw
+            // fs.watch notification more than 200ms apart (eg. Windows reporting a file's
+            // data write and its metadata/mtime update as separate events), each of which
+            // survives the debounce in watchFiles() on its own -- without this check every
+            // one of those would trigger its own full, independently-logged rebuild for a
+            // change already picked up by an earlier one.
+            if (cache[target] === entry && !_isFresh(entry, target)) {
+                _build(target);
+            }
+        } catch (e) {
+            console.error(red("Rebuilding the " + target + " tests failed: ") + String((!_isUserError(e) && (e as any).stack) || (e as any).message || e));
+        }
+    }
+
     let _generation = 0;
 
     function _build(target: InteractiveTarget): ICacheEntry<TSession> {
@@ -258,18 +286,7 @@ export function _createTargetSessionCache<TSession>(builders: ITargetSessionBuil
 
         if (options.watch) {
             entry.watcher = watchFiles(Object.keys(entry.fingerprint), () => {
-                // Only pre-warm if the cache still considers this the live entry for the
-                // target -- if it's already been superseded (eg. an on-request rebuild beat
-                // this debounced callback to it), there's nothing left to pre-warm. Also skip
-                // if the entry is still fresh: a single save can surface as more than one raw
-                // fs.watch notification more than 200ms apart (eg. Windows reporting a file's
-                // data write and its metadata/mtime update as separate events), each of which
-                // survives the debounce in watchFiles() on its own -- without this check every
-                // one of those would trigger its own full, independently-logged rebuild for a
-                // change already picked up by an earlier one.
-                if (cache[target] === entry && !_isFresh(entry, target)) {
-                    _build(target);
-                }
+                _rebuildInBackground(entry, target);
             });
         }
 

@@ -10,14 +10,14 @@ import { isNumber } from "@nevware21/ts-utils";
 import { createReporter } from "../reporters";
 import { getSuitePartsFromNode, createAssertionLabel } from "../shared/suiteNames";
 import { addAssertionValues } from "../shared/assertionValues";
-import { installDefineRegistry, createRequire, getWorkerLoaderContext, setTripwireGlobals, buildSuite } from "../shared/moduleLoader";
+import { applyGlobalRunnerConfig, installDefineRegistry, createRequire, getWorkerLoaderContext, setTripwireGlobals, buildSuite } from "../shared/moduleLoader";
 import { createSettingsGrepFilter, createSelectionFilter, applyFilters } from "../shared/filters";
 import { createBailListener } from "../shared/bailListener";
 import { collectSuiteAndTests, createEmptyDiscovery } from "../shared/discovery";
 import { repeatSignal, SIGNAL_ALIVE, trackProgress } from "../shared/liveness";
 import { afterTimerTick } from "../shared/timers";
 import { uncaughtLogText, watchUncaught } from "../shared/uncaughtErrors";
-import { createRunnerHost, applyGlobalRunnerConfig } from "./runnerHost";
+import { createRunnerHost } from "./runnerHost";
 
 /**
  * Loads every module script needed for this run via `importScripts()`, one call per URL
@@ -94,7 +94,7 @@ async function _handleDiscover(payload: any, settings: any): Promise<void> {
         const restoreRunnerConfig = applyGlobalRunnerConfig(tripwire, settings);
 
         try {
-            const suite = await buildSuite(tripwire, req, payload, settings);
+            const suite = await buildSuite(tripwire, req, payload);
             (self as any).postMessage({ kind: "discovery", discovery: collectSuiteAndTests(suite) });
         } finally {
             restoreRunnerConfig();
@@ -161,7 +161,7 @@ export function startWorkerRunner(): void {
 
             const restoreRunnerConfig = applyGlobalRunnerConfig(tripwire, settings);
             try {
-                const suite = await buildSuite(tripwire, req, payload, settings);
+                const suite = await buildSuite(tripwire, req, payload);
 
                 // --coverage: force-load every src/**/*.ts file the run wasn't otherwise
                 // going to require(), purely so its module-load code contributes real

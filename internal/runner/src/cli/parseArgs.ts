@@ -170,9 +170,35 @@ export function _parseArgs(args: string[], config?: ITripwireConfig) {
     let watch = fileConfig.watch || false;
     let project = fileConfig.project || "tsconfig.json";
     let projectFromCli = false;
-    let target = fileConfig.target || "node";
-    let browserLaunch = fileConfig.browserLaunch || "puppeteer";
-    let browserStyle = fileConfig.browserStyle ? strLower(asString(fileConfig.browserStyle)) : "classic";
+    // Checked as --target and --browser-launch are: taken as it was written, a "Browser" or a "jsdom"
+    // quietly ran on node, and a "Puppeteer" waited for a browser to be opened by hand, which hung CI
+    let target = fileConfig.target ? strLower(asString(fileConfig.target)) : "node";
+    if (target !== "node" && target !== "browser" && target !== "worker") {
+        return {
+            error: "Invalid target value in the config file: " + fileConfig.target + " (expected node, browser, or worker)"
+        };
+    }
+
+    let browserLaunch = "puppeteer";
+    let launchStyle = "";
+    if (fileConfig.browserLaunch) {
+        const launchParts = strSplit(strLower(asString(fileConfig.browserLaunch)), ":");
+        browserLaunch = launchParts[0] || "";
+        launchStyle = launchParts.length > 1 ? launchParts[1] : "";
+        if (browserLaunch !== "puppeteer" && browserLaunch !== "open" && browserLaunch !== "manual") {
+            return {
+                error: "Invalid browserLaunch value in the config file: " + fileConfig.browserLaunch + " (expected puppeteer, open, or manual)"
+            };
+        }
+
+        if (launchStyle && launchStyle !== "classic" && launchStyle !== "slate") {
+            return {
+                error: "Invalid style in the config file's browserLaunch: " + launchStyle + " (expected classic or slate)"
+            };
+        }
+    }
+
+    let browserStyle = fileConfig.browserStyle ? strLower(asString(fileConfig.browserStyle)) : (launchStyle || "classic");
     // Checked as --browser-style is: the page's class and stylesheet are chosen by it
     if (browserStyle !== "classic" && browserStyle !== "slate") {
         return {

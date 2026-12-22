@@ -8,7 +8,7 @@
 
 import {
     arrAppend, arrEvery, arrFilter, arrForEach, arrIndexOf, arrMap, arrReverse, arrSlice, arrSome, asString, fnCall, getDeferred, getKnownSymbol, getLazy, isError, isNumber, isObject, isPromiseLike, isUndefined,
-    ITimerHandler, objDefine, objKeys, scheduleTimeoutWith, WellKnownSymbols
+    ITimerHandler, objCreate, objDefine, objKeys, scheduleTimeoutWith, WellKnownSymbols
 } from "@nevware21/ts-utils";
 import { arrForEachAsync, createPromise, createResolvedPromise, createSyncPromise, doAwait, doWhileAsync, IPromise } from "@nevware21/ts-async";
 import { ITestCase } from "../interfaces/suite/ITestCase";
@@ -35,10 +35,9 @@ import { ITestFilter } from "./interfaces/ITestFilter";
 import { IRemovable } from "../interfaces/IRemovable";
 import { _noOpFn } from "../internal/_noOp";
 import { suiteNow, suiteTimers } from "../internal/_runnerClock";
-import { _ITestRunContext, ITestRunContext } from "../interfaces/runner/ITestRunContext";
+import { _IExecSettings, _ITestRunContext, ITestRunContext } from "../interfaces/runner/ITestRunContext";
 import { IListenerEndContext } from "../interfaces/IListenerEndContext";
 import { createOnlyFilter } from "./filters/onlyFilter";
-import { IGetSetChainableFn } from "../interfaces/suite/IGetSetChainableFn";
 import {
     IRunnerMetrics,
     IRunnerMetricExecutionSample,
@@ -64,6 +63,19 @@ interface IExecResp<V, E extends Error = Error> {
 interface IHookResponse {
     skipped?: boolean;
     timedOut?: boolean;
+
+    /**
+     * The suite that declares the hook that skipped, which the hooks after it did not run for
+     */
+    skippedIn?: ITestSuite;
+}
+
+/**
+ * A hook with the suite that declares it, whose `this` it runs with.
+ */
+interface ISuiteHook {
+    suite: ITestSuite;
+    hook: IHookDefinition;
 }
 
 interface ITestAttemptState {
@@ -91,6 +103,11 @@ interface IExecOwner {
     suite: ITestSuite;
     test?: ITestCase;
     hook?: IHookDefinition;
+
+    /**
+     * The suite that declares the hook, when not the one it runs for: a beforeEach of an outer suite
+     */
+    declaredIn?: ITestSuite;
 }
 
 interface IMetricScopeToken {
@@ -805,46 +822,90 @@ function _getExecutionRetries(runContext: ITestRunContext, suite?: ITestSuite, t
 }
 
 /**
- * Create a test execution context
+ * Creates the settings of one attempt at a test, with its beforeEach and afterEach hooks, or of a suite's
+ * beforeAll or afterAll hooks
  * @internal
  */
-function _createTestExecutionContext(defaultTimeout?: number, defaultSlow?: number, defaultRetries?: number): ITestContext {
+function _createExecSettings(defaultTimeout?: number, defaultSlow?: number, defaultRetries?: number): _IExecSettings {
     let testTimeout = isNumber(defaultTimeout) ? defaultTimeout : 2000;
     let slowThreshold = isNumber(defaultSlow) ? defaultSlow : 75;
     let retryCount = isNumber(defaultRetries) ? defaultRetries : 0;
 
-    let context: ITestContext = {
-        [_hasInstanceSymbol.v]: () => false,
-        timeout: function(ms?: number): any {
+    return {
+        timeout: (ms?: number) => {
             if (ms !== undefined) {
                 testTimeout = ms;
-                return this;
             }
 
             return testTimeout;
         },
-        slow: function(ms?: number): any {
+        slow: (ms?: number) => {
             if (ms !== undefined) {
                 slowThreshold = ms;
-                return this;
             }
 
             return slowThreshold;
         },
-        retries: function(count?: number): any {
+        retries: (count?: number) => {
             if (count !== undefined) {
                 retryCount = count;
-                return this;
             }
 
             return retryCount;
-        },
+        }
+    };
+}
+
+/**
+ * Creates what the `this` of every suite in a run inherits from: the functions, which act on the settings
+ * of whatever is running, and the current test
+ * @internal
+ */
+function _createRunThis(runContext: _ITestRunContext): ITestContext {
+    function _setting(name: keyof _IExecSettings): any {
+        return (value?: number) => {
+            const current = runContext._settings[name](value);
+
+            // The `this` of the test or hook that is running, to chain from
+            return value === undefined ? current : runContext.context;
+        };
+    }
+
+    return {
+        [_hasInstanceSymbol.v]: () => false,
+        timeout: _setting("timeout"),
+        slow: _setting("slow"),
+        retries: _setting("retries"),
         skip: function(): never {
             throw new SkipError("Test skipped");
         }
     };
+}
 
-    return context;
+/**
+ * The `this` of a suite's tests and hooks, as in Mocha: one object for the run, so that what a `before`
+ * sets on it is there for the tests and the `after`, and one that inherits from its parent suite's, so
+ * that it is there for the nested suites too while what those set stays their own.
+ * @internal
+ */
+function _getSuiteThis(suite: ITestSuite, runContext: _ITestRunContext): ITestContext {
+    const all = runContext._suiteThis;
+    let theThis = all[suite.id];
+    if (!theThis) {
+        theThis = objCreate(suite.parent ? _getSuiteThis(suite.parent, runContext) : runContext._runThis);
+        all[suite.id] = theThis;
+    }
+
+    return theThis;
+}
+
+/**
+ * Sets what the functions of `this` act on, and its current test, for what is about to run
+ * @internal
+ */
+function _useExecSettings(runContext: _ITestRunContext, settings: _IExecSettings, test?: ITestCase): void {
+    runContext._settings = settings;
+    runContext._runThis.currentTest = test;
 }
 
 /**
@@ -877,6 +938,13 @@ function _thrownText(error: any): string {
         return "a value with no text of its own";
     }
 }
+
+/**
+ * Mocha's failure for a function that takes done and returns a promise as well, word for word, as it is
+ * what someone leaving Mocha would look for.
+ * @internal
+ */
+const _OVERSPECIFIED = "Resolution method is overspecified. Specify a callback *or* return a Promise; not both.";
 
 /**
  * The error for a value nothing caught: an Error is marked as uncaught, as Mocha marks it, which the
@@ -928,13 +996,14 @@ function _ownerTitle(owner: IExecOwner): string {
  * Execute a hook or test function
  * @internal
  */
-function _executeFunctionWithResult<R>(fn: HookFunction, runContext: ITestRunContext, owner: IExecOwner, metricInfo?: IExecMetricsInfo): IExecResp<R> | IPromise<IExecResp<R>> {
+function _executeFunctionWithResult<R>(fn: HookFunction, runContext: _ITestRunContext, owner: IExecOwner, metricInfo?: IExecMetricsInfo): IExecResp<R> | IPromise<IExecResp<R>> {
     let timeoutHdlr: ITimerHandler | null = null;
     let completed = false;
-    let theContext = runContext.context || _createTestExecutionContext(_getDefaultTimeout(runContext));
-    let orgTimeout = theContext.timeout;
-    let orgSlow = theContext.slow;
-    let timeout: number = orgTimeout ? fnCall(orgTimeout, theContext) as unknown as number : _getDefaultTimeout(runContext);
+    const theContext = _getSuiteThis(owner.declaredIn || owner.suite, runContext);
+    const settings = runContext._settings;
+    const orgTimeout = settings.timeout;
+    const orgSlow = settings.slow;
+    let timeout: number = orgTimeout();
     let syncResp: IExecResp<R> = {};
     let asyncResolve: ((resp: IExecResp<R>) => void) | null = null;
     let callReturnTime = -1;
@@ -981,8 +1050,8 @@ function _executeFunctionWithResult<R>(fn: HookFunction, runContext: ITestRunCon
 
         _cancelTimeout();
 
-        theContext.timeout = orgTimeout;
-        theContext.slow = orgSlow;
+        settings.timeout = orgTimeout;
+        settings.slow = orgSlow;
         syncResp = resp;
 
         done.fail = _noOpFn as any;
@@ -997,13 +1066,49 @@ function _executeFunctionWithResult<R>(fn: HookFunction, runContext: ITestRunCon
         return resp;
     }
 
+    // What a done() called before the function returned asked for, used once it has: a throw after it fails
+    // the function instead
+    let earlyDone: IExecResp<R> | null = null;
+    let doneCalls = 0;
+    let returnedPromise = false;
+
     const done: IDoneFn = (error?: any) => {
-        if (error) {
-            _complete({ err: error });
+        doneCalls++;
+        if (doneCalls > 1) {
+            _doneAgain(error);
+            return;
+        }
+
+        let resp: IExecResp<R> = error ? { err: error } : {};
+        if (!error && returnedPromise) {
+            resp = { err: new Error(_OVERSPECIFIED) };
+        }
+
+        if (callReturnTime < 0) {
+            earlyDone = resp;
         } else {
-            _complete({});
+            _complete(resp);
         }
     };
+
+    /**
+     * A done() called once more, as Mocha reports it: by then the function may well have been reported,
+     * and another be running, so it is listed with the run's uncaught errors, after the function that
+     * called it, with where it was called from.
+     */
+    function _doneAgain(error?: any): void {
+        let message = "done() called multiple times";
+        if (error) {
+            message += "; in addition, done() received error: " + _thrownText(error);
+        }
+
+        const called = new Error(message);
+        (runContext.uncaughtErrors || (runContext.uncaughtErrors = [])).push({
+            message: message,
+            stack: called.stack ? asString(called.stack) : undefined,
+            after: _ownerTitle(owner)
+        });
+    }
 
     done.fail = (error?: any) => {
         done(error || new Error("Test failed"));
@@ -1090,12 +1195,12 @@ function _executeFunctionWithResult<R>(fn: HookFunction, runContext: ITestRunCon
         return (timeout > 0 && (callReturnTime - startTime) > timeout) ? _timeoutResp() : {};
     }
 
-    function _timeout(ms?: number): number | ITestContext {
+    function _timeout(ms?: number): number {
         if (ms === undefined) {
-            return fnCall(orgTimeout, theContext);
+            return orgTimeout();
         }
 
-        fnCall(orgTimeout, theContext, ms);
+        orgTimeout(ms);
 
         if (asyncExecution && timeoutHdlr && ms === timeout) {
             timeoutHdlr.refresh();
@@ -1113,24 +1218,19 @@ function _executeFunctionWithResult<R>(fn: HookFunction, runContext: ITestRunCon
             }
         }
 
-        return theContext;
+        return ms;
     }
 
-    function _slow(ms?: number): number | ITestContext {
-        if (ms === undefined) {
-            return fnCall(orgSlow, theContext);
+    function _slow(ms?: number): number {
+        if (ms !== undefined && owner.test) {
+            owner.test.slow = ms;
         }
 
-        fnCall(orgSlow, theContext, ms);
-
-        if (theContext.currentTest) {
-            theContext.currentTest.slow = ms;
-        }
-
-        return theContext;
+        return orgSlow(ms);
     }
 
-    (runContext as _ITestRunContext)._active = {
+    runContext.context = theContext;
+    runContext._active = {
         suite: owner.suite,
         test: owner.test,
         hook: owner.hook,
@@ -1145,12 +1245,46 @@ function _executeFunctionWithResult<R>(fn: HookFunction, runContext: ITestRunCon
     };
 
     try {
-        theContext.timeout = _timeout as IGetSetChainableFn<ITestContext, number>;
-        theContext.slow = _slow as IGetSetChainableFn<ITestContext, number>;
+        settings.timeout = _timeout;
+        settings.slow = _slow;
 
         const useDone = fn.length > 0;
         const result = useDone ? fnCall(fn, theContext, done) : fnCall(fn, theContext);
         callReturnTime = suiteNow();
+
+        if (useDone) {
+            // Set by done(), as the function ran. It has ended it, as in Mocha, even when the function is
+            // an async one: whether that promise then resolves or rejects is not the function's result.
+            const early = earlyDone as IExecResp<R> | null;
+            if (early) {
+                return _complete(early);
+            }
+
+            if (completed) {
+                return syncResp;
+            }
+
+            // It takes done, so done() ends it. A promise returned as well is what Mocha and Jest refuse,
+            // as either may say it has finished: its rejection fails it, its resolution does not end it,
+            // and a done() without an error from here on fails it as overspecified, rather than passing a
+            // test whose done(error) was still to come.
+            returnedPromise = isPromiseLike(result);
+
+            asyncExecution = true;
+            _armTimeout();
+
+            if (returnedPromise) {
+                doAwait(result, () => {
+                    // Settled: done() is still to say how it ended
+                }, (error: any) => {
+                    return _useAsyncDepthScope(runContext, () => {
+                        return _complete({ err: _thrownError(error, "The promise was rejected with") });
+                    }, inheritedAsyncDepth);
+                });
+            }
+
+            return _asyncCompletion();
+        }
 
         if (isPromiseLike(result)) {
             asyncExecution = true;
@@ -1177,18 +1311,7 @@ function _executeFunctionWithResult<R>(fn: HookFunction, runContext: ITestRunCon
             return _asyncCompletion();
         }
 
-        if (!useDone) {
-            return _complete(_syncResp());
-        }
-
-        if (completed) {
-            return syncResp;
-        }
-
-        asyncExecution = true;
-        _armTimeout();
-
-        return _asyncCompletion();
+        return _complete(_syncResp());
     } catch (error) {
         callReturnTime = suiteNow();
         return _complete({ err: _thrownError(error, "The function threw") });
@@ -1205,12 +1328,12 @@ interface IHookChain {
     /**
      * The beforeEach hooks to run, outermost suite first
      */
-    before: IHookDefinition[];
+    before: ISuiteHook[];
 
     /**
      * The afterEach hooks to run, innermost suite first
      */
-    after: IHookDefinition[];
+    after: ISuiteHook[];
 
     /**
      * The suite chain the hooks were collected from, innermost (the suite itself) first
@@ -1243,11 +1366,19 @@ function _isHookChainCurrent(entry: IHookChain): boolean {
     });
 }
 
+/**
+ * Pairs a suite's own hooks with it
+ * @internal
+ */
+function _suiteHooks(suite: ITestSuite, hooks: IHookDefinition[] | undefined): ISuiteHook[] {
+    return arrMap(hooks || [], (hook) => ({ suite: suite, hook: hook }));
+}
+
 function _buildHookChain(suite: ITestSuite): IHookChain {
     const chain: ITestSuite[] = [];
     const beforeSnap: IHookDefinition[][] = [];
     const afterSnap: IHookDefinition[][] = [];
-    const after: IHookDefinition[] = [];
+    const after: ISuiteHook[] = [];
     let currentSuite: ITestSuite | undefined = suite;
 
     while (currentSuite) {
@@ -1259,14 +1390,14 @@ function _buildHookChain(suite: ITestSuite): IHookChain {
         afterSnap.push(afterHooks);
 
         // afterEach hooks run innermost suite first
-        arrAppend(after, afterHooks);
+        arrAppend(after, _suiteHooks(currentSuite, afterHooks));
         currentSuite = currentSuite.parent;
     }
 
     // beforeEach hooks run outermost suite first
-    const before: IHookDefinition[] = [];
+    const before: ISuiteHook[] = [];
     for (let idx = chain.length - 1; idx >= 0; idx--) {
-        arrAppend(before, beforeSnap[idx]);
+        arrAppend(before, _suiteHooks(chain[idx], beforeSnap[idx]));
     }
 
     return {
@@ -1391,14 +1522,16 @@ function _isRecordedHookError(runContext: ITestRunContext, error: any): boolean 
  * Run hooks in sequence
  * @internal
  */
-function _runHooksWithResult(hooks: IHookDefinition[], suite: ITestSuite, runContext: ITestRunContext, currentTest?: ITestCase, hookGroup?: string): IExecResp<IHookResponse> | IPromise<IExecResp<IHookResponse>> {
+function _runHooksWithResult(hooks: ISuiteHook[], suite: ITestSuite, runContext: ITestRunContext, currentTest?: ITestCase, hookGroup?: string): IExecResp<IHookResponse> | IPromise<IExecResp<IHookResponse>> {
     let aggregateSkip = false;
     let finalResp: IExecResp<IHookResponse>;
 
-    return doAwait(arrForEachAsync(hooks || [], (hook) => {
+    return doAwait(arrForEachAsync(hooks, (suiteHook) => {
         if (finalResp) {
             return -1;
         }
+
+        const hook = suiteHook.hook;
 
         if (!hook || !hook.fn) {
             return;
@@ -1432,7 +1565,7 @@ function _runHooksWithResult(hooks: IHookDefinition[], suite: ITestSuite, runCon
         }
 
         const hookStartTime = suiteNow();
-        return doAwait(_executeFunctionWithResult(hook.fn, runContext, { suite: suite, test: currentTest, hook: hook }, {
+        return doAwait(_executeFunctionWithResult(hook.fn, runContext, { suite: suite, test: currentTest, hook: hook, declaredIn: suiteHook.suite }, {
             type: "hook",
             name: hook.name || "hook",
             group: hookGroup,
@@ -1477,7 +1610,8 @@ function _runHooksWithResult(hooks: IHookDefinition[], suite: ITestSuite, runCon
                     err: resp.err,
                     skipped: true,
                     v: {
-                        skipped: true
+                        skipped: true,
+                        skippedIn: suiteHook.suite
                     }
                 };
 
@@ -1573,8 +1707,15 @@ function _completeTestAttempt(state: ITestAttemptState): void {
     }
 }
 
-function _runAfterEachForAttempt(state: ITestAttemptState): void {
-    const afterHooks = _getHookChain(state.suite, state.runContext).after;
+/**
+ * Runs the test's afterEach hooks: all of them, or with `from` only those of that suite and the ones
+ * around it.
+ * @internal
+ */
+function _runAfterEachForAttempt(state: ITestAttemptState, from?: ITestSuite): void {
+    const hookChain = _getHookChain(state.suite, state.runContext);
+    const fromIdx = from ? arrIndexOf(hookChain.chain, from) : 0;
+    const afterHooks = fromIdx > 0 ? arrFilter(hookChain.after, (suiteHook) => arrIndexOf(hookChain.chain, suiteHook.suite) >= fromIdx) : hookChain.after;
     if (afterHooks.length === 0) {
         _completeTestAttempt(state);
         return;
@@ -1612,7 +1753,10 @@ function _handleBeforeEachComplete(state: ITestAttemptState, resp: IExecResp<IHo
     if (resp.skipped) {
         state.testResult.status = TestStatus.Skipped;
         state.testResult.error = resp.err;
-        _completeTestAttempt(state);
+
+        // As in Mocha, what the beforeEach hooks had set up is still undone: by the afterEach hooks of the
+        // suite that skipped and of those around it, as the beforeEach hooks of the ones within never ran
+        _runAfterEachForAttempt(state, resp.v && resp.v.skippedIn);
         return;
     }
 
@@ -1741,7 +1885,7 @@ function _notifyTestDone(runContext: ITestRunContext, suite: ITestSuite, test: I
  * Run a single test with retry support
  * @internal
  */
-function _runTestAsync(test: ITestCase, suite: ITestSuite, runContext: ITestRunContext): ITestResult | IPromise<ITestResult> {
+function _runTestAsync(test: ITestCase, suite: ITestSuite, runContext: _ITestRunContext): ITestResult | IPromise<ITestResult> {
     const metrics = runContext.metrics as IRunnerMetricsState;
     if (metrics) {
         metrics.counts.tests++;
@@ -1797,12 +1941,11 @@ function _runTestAsync(test: ITestCase, suite: ITestSuite, runContext: ITestRunC
 
         let shouldRetry = false;
         return doAwait(doWhileAsync(() => {
-            runContext.context = _createTestExecutionContext(_getExecutionTimeout(runContext, suite, test), _getExecutionSlow(runContext, suite, test), _getExecutionRetries(runContext, suite, test));
-            runContext.context.currentTest = test;
+            _useExecSettings(runContext, _createExecSettings(_getExecutionTimeout(runContext, suite, test), _getExecutionSlow(runContext, suite, test), _getExecutionRetries(runContext, suite, test)), test);
 
             return _runSingleTestAttemptWithResult(test, suite, runContext);
         }, () => {
-            let retryCount = runContext.context && runContext.context.retries ? runContext.context.retries() : 0;
+            let retryCount = runContext._settings.retries();
             let currentRetries = testResult.retries || 0;
 
             shouldRetry = testResult.status === TestStatus.Failed && currentRetries < retryCount;
@@ -1854,8 +1997,8 @@ function _runTestAsync(test: ITestCase, suite: ITestSuite, runContext: ITestRunC
 }
 
 function _runAfterAllHooksWithResult(suite: ITestSuite, runContext: ITestRunContext): IExecResp<IHookResponse> | IPromise<IExecResp<IHookResponse>> {
-    runContext.context = _createTestExecutionContext(_getExecutionTimeout(runContext, suite));
-    return _runHooksWithResult(arrSlice(suite.afterAllHooks || []), suite, runContext, undefined, "afterAll");
+    _useExecSettings(runContext, _createExecSettings(_getExecutionTimeout(runContext, suite)));
+    return _runHooksWithResult(_suiteHooks(suite, suite.afterAllHooks), suite, runContext, undefined, "afterAll");
 }
 
 /**
@@ -1909,10 +2052,11 @@ function _runNextSuiteWithResult(suite: ITestSuite, runContext: ITestRunContext,
 
         return doAwait(_runSuiteAsync(childSuite, runContext), () => {
             const childResult = runContext.suiteResult(childSuite);
-            if (childResult.aborted) {
+            const runAbort = _runAbort(runContext, !!childResult.aborted, childResult.reason);
+            if (runAbort) {
                 aborted = true;
                 abortedAtIdx = idx;
-                abortReason = childResult.reason;
+                abortReason = runAbort.reason;
                 return -1;
             }
         }, (error) => {
@@ -1944,6 +2088,27 @@ function _runNextSuiteWithResult(suite: ITestSuite, runContext: ITestRunContext,
     }) as void | IPromise<void>;
 }
 
+/**
+ * Records the first abort of the run, and returns the run's abort once there is one, which stops the loop
+ * that asks. An abort -- a listener's, as `--bail`'s at the first failure, or an AbortError -- ends the
+ * whole run, as `eListenerAction.Abort` says, and not only the suite it came from: each enclosing
+ * suite stops at it in turn, and reports the suites after it as never run.
+ * @param runContext - The run.
+ * @param aborted - Whether the test or suite that has just finished was aborted.
+ * @param reason - Its abort's reason.
+ * @internal
+ */
+function _runAbort(runContext: ITestRunContext, aborted: boolean, reason: string | undefined): { reason?: string } | undefined {
+    const ctx = runContext as _ITestRunContext;
+    if (aborted && !ctx._abort) {
+        ctx._abort = {
+            reason: reason
+        };
+    }
+
+    return ctx._abort;
+}
+
 function _runNextTestWithResult(suite: ITestSuite, runContext: ITestRunContext, testIdx: number): void | IPromise<void> {
     if (testIdx >= suite.tests.length) {
         return _runNextSuiteWithResult(suite, runContext, 0);
@@ -1962,10 +2127,11 @@ function _runNextTestWithResult(suite: ITestSuite, runContext: ITestRunContext, 
 
         return doAwait(_runTestAsync(test, suite, runContext), () => {
             const testResult = runContext.testResult(test);
-            if (testResult.aborted) {
+            const runAbort = _runAbort(runContext, !!testResult.aborted, testResult.reason);
+            if (runAbort) {
                 aborted = true;
                 abortedAtIdx = idx;
-                abortReason = testResult.reason;
+                abortReason = runAbort.reason;
                 return -1;
             }
         }, (error) => {
@@ -1980,8 +2146,9 @@ function _runNextTestWithResult(suite: ITestSuite, runContext: ITestRunContext, 
 
         if (aborted) {
             // Note: the containing suite's own result is deliberately left untouched here -- a
-            // test-level abort only halts the remaining work *within* this suite (sibling tests
-            // and child suites below), it does not mark the suite itself as aborted.
+            // test-level abort does not mark the suite itself as aborted. It ends the run all the
+            // same: each enclosing suite finds the run's abort (_runAbort) as this one returns, and
+            // reports the suites after it as never run too.
             // Mark and report any remaining not-yet-run sibling tests, and every child suite
             // (recursively), rather than leaving them at their default Pending status,
             // unreported and counted as results no reporter was ever handed -- see
@@ -2195,9 +2362,9 @@ function _runSuiteAsync(suite: ITestSuite, runContext: ITestRunContext): ISuiteR
                 return suiteResult;
             }
 
-            runContext.context = _createTestExecutionContext(_getExecutionTimeout(runContext, suite));
+            _useExecSettings(runContext, _createExecSettings(_getExecutionTimeout(runContext, suite)));
 
-            return doAwait(_runHooksWithResult(arrSlice(suite.beforeAllHooks || []), suite, runContext, undefined, "beforeAll"), (beforeResp) => {
+            return doAwait(_runHooksWithResult(_suiteHooks(suite, suite.beforeAllHooks), suite, runContext, undefined, "beforeAll"), (beforeResp) => {
                 if (beforeResp.skipped) {
                     const now = suiteNow();
                     suiteResult.skipped = true;
@@ -2519,7 +2686,7 @@ export function createTestRunner(rootSuite: ITestSuite, parentHost?: IConfigHost
         root: rootSuite,
         cfg: null,
         start: 0,
-        context: _createTestExecutionContext(),
+        context: null,
         metrics: _metrics,
         suiteResult: _getSuiteResult,
         testResult: _getTestResult
@@ -2558,7 +2725,10 @@ export function createTestRunner(rootSuite: ITestSuite, parentHost?: IConfigHost
         run(): IPromise<void> {
             return useHost(_getRunnerHost(), (cfgHost: IConfigHost) => {
                 runContext.cfg = cfgHost;
-                runContext.context = _createTestExecutionContext(_getDefaultTimeout(runContext));
+                runContext._settings = _createExecSettings(_getDefaultTimeout(runContext));
+                runContext._runThis = _createRunThis(runContext);
+                runContext._suiteThis = {};
+                runContext.context = runContext._runThis;
                 runContext.start = suiteNow();
                 _resetRunnerMetrics(_metrics, runContext.start);
                 runContext._hookChains = {};
@@ -2571,6 +2741,7 @@ export function createTestRunner(rootSuite: ITestSuite, parentHost?: IConfigHost
                 runContext.hookFailures = undefined;
                 runContext.hookErrors = undefined;
                 runContext._active = undefined;
+                runContext._abort = undefined;
                 if (!isUndefined(runContext.end)) {
                     // A previous run's. Those reported before the first run, as the test files loaded, are its own
                     runContext.uncaughtErrors = undefined;

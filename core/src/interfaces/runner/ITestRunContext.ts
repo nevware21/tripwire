@@ -54,9 +54,9 @@ export interface ITestRunContext {
     filters?: ITestFilter[];
 
     /**
-     * The context used as the 'this' value when executing test functions
-     * Can be used to share state or utilities across tests
-     * Will be set before the test run starts
+     * The `this` of the test or hook that is running, or that ran last: the context of the suite that
+     * declares it, see {@link ITestContext}.
+     * Will be set when the test run starts
      */
     context: ITestContext;
 
@@ -99,6 +99,18 @@ export interface ITestRunContext {
 }
 
 /**
+ * The settings of the test, with its beforeEach and afterEach hooks, or of the suite's beforeAll or afterAll
+ * hooks, that is running: each function returns the setting, after changing it to the value it is given.
+ * @since 0.2.0
+ * @internal
+ */
+export interface _IExecSettings {
+    timeout: (ms?: number) => number;
+    slow: (ms?: number) => number;
+    retries: (count?: number) => number;
+}
+
+/**
  * Internal extended context used for defining which test suites and/or test cases to run
  * Which includes additional internal properties used by the runner to manage the run state
  * and hook chains. Anything prefixed with an underscore is considered internal and not part
@@ -115,6 +127,25 @@ export interface _ITestRunContext extends ITestRunContext {
     _hookChains?: { [suiteId: string]: any };
 
     /**
+     * What `this.timeout()`, `this.slow()` and `this.retries()` act on. Not part of the public contract.
+     * @internal
+     */
+    _settings?: _IExecSettings;
+
+    /**
+     * What the `this` of every suite in the run inherits from. Not part of the public contract.
+     * @internal
+     */
+    _runThis?: ITestContext;
+
+    /**
+     * The `this` of each suite's tests and hooks for the run, keyed by suite id. Not part of the public
+     * contract.
+     * @internal
+     */
+    _suiteThis?: { [suiteId: string]: ITestContext };
+
+    /**
      * The test body or hook that is running, or that ran last. Not part of the public contract.
      * @internal
      */
@@ -128,5 +159,15 @@ export interface _ITestRunContext extends ITestRunContext {
          * @returns false when it had already ended.
          */
         fail: (error: any) => boolean;
+    };
+
+    /**
+     * Set by the first abort of the run, from a listener or an AbortError: every suite and test still to
+     * run is then reported as never run, with its reason, rather than only those of the suite it came
+     * from. Not part of the public contract.
+     * @internal
+     */
+    _abort?: {
+        reason?: string;
     };
 }

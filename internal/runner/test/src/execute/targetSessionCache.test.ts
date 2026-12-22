@@ -10,7 +10,9 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { spawnSync } from "child_process";
+import { replaceAnsi } from "@nevware21/chromacon";
 import { assert } from "@nevware21/tripwire";
+import { _userError } from "../../../src/internal/userError";
 import { _createTargetSessionCache, _watchPath, InteractiveTarget, watchFiles } from "../../../src/execute/targetSessionCache";
 
 function delay(ms: number): Promise<void> {
@@ -298,6 +300,58 @@ describe("execute targetSessionCache", function () {
             touch(entry, 20);
             await delay(500);
             assert.equal(cache.getGeneration("browser"), 2, "the watcher was closed");
+        });
+
+        it("logs a rebuild in the background that fails, and goes on watching for the change that mends it", async () => {
+            const entry = write("a.test.ts", "a");
+            let unlisted: Error = null;
+            let broken: Error = null;
+            const { cache } = createCache({
+                get browser() {
+                    if (unlisted) {
+                        throw unlisted;
+                    }
+
+                    return [ entry ];
+                },
+                worker: []
+            }, () => {
+                if (broken) {
+                    throw broken;
+                }
+
+                return [];
+            }, true);
+
+            const errors: string[] = [];
+            const orgError = console.error;
+            console.error = (text: string) => errors.push(replaceAnsi(text, ""));
+            try {
+                const first = cache.get("browser");
+                broken = _userError("TypeScript compile failed with 1 error(s)");
+                fs.writeFileSync(entry, "a broken", "utf8");
+                touch(entry, 10);
+                assert.isTrue(await waitFor(() => errors.length > 0), "the failure was logged");
+                assert.equal(errors[0], "Rebuilding the browser tests failed: TypeScript compile failed with 1 error(s)", "with no stack, as it is the user's to mend");
+                assert.equal(cache.getGeneration("browser"), 1);
+                assert.equal(cache.peek("browser"), first, "the last build is still there");
+                assert.throws(() => cache.get("browser"), "TypeScript compile failed", "a page asked for meanwhile is told");
+
+                // The listing of the files fails, as when one goes while they are listed
+                errors.length = 0;
+                unlisted = new Error("no such file or directory");
+                touch(entry, 20);
+                assert.isTrue(await waitFor(() => errors.length > 0), "that was logged too");
+                assert.includes(errors[0], "Rebuilding the browser tests failed: Error: no such file or directory");
+                assert.includes(errors[0], "targetSessionCache.test", "with its stack");
+
+                broken = unlisted = null;
+                fs.writeFileSync(entry, "a mended", "utf8");
+                touch(entry, 30);
+                assert.isTrue(await waitFor(() => cache.getGeneration("browser") === 2), "rebuilt once it was mended");
+            } finally {
+                console.error = orgError;
+            }
         });
 
         it("does not rebuild when a watched file's change leaves it as it was built", async () => {
