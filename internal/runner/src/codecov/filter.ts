@@ -6,6 +6,7 @@
  * Licensed under the MIT license.
  */
 
+import { _createFileMatcher } from "../execute/ignore";
 import { CoverageData, ICoverageFilter } from "./interfaces";
 
 /**
@@ -13,9 +14,16 @@ import { CoverageData, ICoverageFilter } from "./interfaces";
  * - Excludes anything whose path looks like a test or spec file.
  * - Excludes files outside the project root (`cwd`).
  * - Excludes files under `node_modules`.
+ * - Excludes what the globs it is given match (`--coverage-exclude`), relative to the project root.
  * - Prefers TypeScript source entries (files under `/src/`) when both JS and TS keys exist.
  */
 export class DefaultCoverageFilter implements ICoverageFilter {
+    private readonly _isExcluded: (file: string, cwd: string) => boolean;
+
+    constructor(exclude?: string[]) {
+        this._isExcluded = _createFileMatcher(exclude || []);
+    }
+
     isTestPath(fileName: string): boolean {
         if (!fileName) {
             return false;
@@ -57,7 +65,7 @@ export class DefaultCoverageFilter implements ICoverageFilter {
     }
 
     /**
-     * Under `cwd` and not inside `node_modules` -- the same "does this even belong to the
+     * Under `cwd`, not inside `node_modules` and not excluded -- the same "does this even belong to the
      * project being tested" check `filter()` applies at report time, hoisted out so
      * `instrumentPayload` (provider.ts) can apply it *before* paying istanbul's cost, not
      * just before printing the result. A dependency's own vendor bundle, or -- for a package
@@ -77,7 +85,7 @@ export class DefaultCoverageFilter implements ICoverageFilter {
             : true;
         const inNodeModules = normalizedKey.indexOf("/node_modules/") !== -1;
 
-        return inCwd && !inNodeModules;
+        return inCwd && !inNodeModules && !this._isExcluded(fileName, cwd);
     }
 
     filter(coverage: CoverageData, cwd: string): CoverageData {

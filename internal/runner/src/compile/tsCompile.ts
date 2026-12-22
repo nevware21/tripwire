@@ -10,16 +10,24 @@ import * as fs from "fs";
 import * as path from "path";
 import { spawnSync } from "child_process";
 import { createRequire } from "module";
-import { arrForEach, objAssign } from "@nevware21/ts-utils";
+import { arrForEach, arrIndexOf, arrMap, arrSome, isFunction, isNumber, isString, objAssign, objForEachKey } from "@nevware21/ts-utils";
 import { ICompileHookOptions } from "@nevware21/tripwire";
 import { _markUserError, _userError } from "../internal/userError";
 import {
-    buildInfoPath, checkProgramManifest, createProgramManifest, emitCacheKey, getCacheDir, hashText, IProgramManifest, pruneEmitCache,
-    lockSignatures, optionsFingerprint, readEmitCache, readProgramManifest, writeEmitCache, writeProgramManifest
+    buildInfoPath, checkProgramManifest, createProgramManifest, emitCacheKey, getCacheDir, IProgramManifest, pruneEmitCache,
+    lockSignatures, optionsFingerprint, readEmitCache, readProgramManifest, rootsKey, writeEmitCache, writeProgramManifest
 } from "./cacheStore";
 
 const _nativeRequire = createRequire(__filename);
 const _nodeModule = _nativeRequire("module");
+
+// What to install: the TypeScripts with the JavaScript API the runner compiles test files with --
+// TypeScript 7 is a native compiler without one, and it is what `npm install typescript` now gives.
+// The command is a hint line of its own, so the line pastes as it is into any shell
+const _INSTALL_TYPESCRIPT = [
+    "npm install --save-dev typescript@6",
+    "TypeScript 5 works too: npm install --save-dev typescript@5"
+];
 
 function _getExtensionRegistry(): any {
     return (_nativeRequire as any).extensions || (_nodeModule && (_nodeModule as any)._extensions) || null;
@@ -85,8 +93,7 @@ export function compileTypeScript(projectPath: string, cwd: string): void {
     const tscPath = _resolveTypeScriptModule("typescript/bin/tsc", cwd);
     if (!tscPath) {
         throw _userError("TypeScript compiler not found from '" + cwd + "'. Install 'typescript' in the target project.", [
-            "npm install --save-dev typescript",
-            "Or pass --transpile-only to skip TypeScript compilation entirely."
+            ..._INSTALL_TYPESCRIPT
         ]);
     }
 
@@ -113,12 +120,22 @@ export function loadTypescript(cwd: string): any {
     const tsPath = _resolveTypeScriptModule("typescript", cwd);
     if (!tsPath) {
         throw _userError("TypeScript runtime not found from '" + cwd + "'. Install 'typescript' in the target project.", [
-            "npm install --save-dev typescript",
-            "Or pass --transpile-only to skip TypeScript compilation entirely."
+            ..._INSTALL_TYPESCRIPT,
+            "Every run compiles its .ts files with it, --transpile-only (the default) included; TypeScript 7 has no JavaScript API to compile them with."
         ]);
     }
 
-    return _nativeRequire(tsPath);
+    const ts = _nativeRequire(tsPath);
+    if (!ts || !isFunction(ts.transpileModule) || !ts.ModuleKind) {
+        // TypeScript 7's `typescript` is its version alone: the compiler is native, with no API to call
+        throw _userError("The 'typescript'" + (ts && isString(ts.version) ? " " + ts.version : "") + " found from '" + cwd +
+            "' has no JavaScript API to compile test files with: TypeScript 7 is a native compiler without one.", [
+            ..._INSTALL_TYPESCRIPT,
+            "Found at " + tsPath
+        ]);
+    }
+
+    return ts;
 }
 
 /**
@@ -209,8 +226,133 @@ function _readTsConfig(ts: any, configPath: string): any {
     return ts.readConfigFile(_normCasePath(configPath, true), ts.sys.readFile);
 }
 
+// Where a project's own build writes its output, and how it is chained to others. Nothing is written
+// here, so none of it applies, and some of it does harm: an `outDir` or `rootDir` makes the paths in
+// the source maps relative to where the .js would have gone, which no coverage report can follow, and
+// the rest is refused next to the settings below.
+const _BUILD_OUTPUT_OPTIONS = [
+    "outDir", "outFile", "out", "rootDir", "sourceRoot", "mapRoot", "declarationDir", "declarationMap", "isolatedDeclarations",
+    "composite", "incremental", "tsBuildInfoFile"
+];
+
 /**
- * Per-process cache of TypeScript programs keyed by "<configPath>:<includeSourceMap>".
+ * What a tsconfig says, or `null` when it could not be read at all.
+ */
+interface IProjectSettings {
+    /**
+     * The compiler options TypeScript understood, whether or not anything else was wrong.
+     */
+    options: any;
+
+    /**
+     * The files it resolves to.
+     */
+    fileNames: string[];
+
+    /**
+     * Whether it had no errors, and so describes a program that can be built.
+     */
+    valid: boolean;
+}
+
+function _readProject(ts: any, configPath: string): IProjectSettings | null {
+    const loadedConfig = _readTsConfig(ts, configPath);
+    if (loadedConfig.error) {
+        return null;
+    }
+
+    const parsed = ts.parseJsonConfigFileContent(loadedConfig.config, ts.sys, path.dirname(configPath));
+
+    return {
+        options: parsed.options || {},
+        fileNames: parsed.fileNames || [],
+        valid: !parsed.errors || !parsed.errors.length
+    };
+}
+
+/**
+ * The config file's `tsconfig` object as the compiler takes it. The names a tsconfig uses (`"ES2022"`)
+ * become the values the compiler API expects, and a number is taken to be one of those already.
+ */
+function _convertOverrides(ts: any, overrides: { [key: string]: any }, cwd: string): any {
+    const named: any = {};
+    const converted: any = {};
+    objForEachKey(overrides, (key, value) => {
+        if (isNumber(value)) {
+            converted[key] = value;
+        } else if (value !== undefined) {
+            named[key] = value;
+        }
+    });
+
+    const result = ts.convertCompilerOptionsFromJson(named, cwd);
+    if (result.errors && result.errors.length) {
+        const reasons: string[] = [];
+        arrForEach(result.errors, (error: any) => {
+            reasons.push(ts.flattenDiagnosticMessageText(error.messageText, "\n"));
+        });
+
+        throw _userError("The 'tsconfig' object in the tripwire config file has compiler options TypeScript " + ts.version +
+            " does not accept: " + reasons.join(" "), [
+            "It takes what a tsconfig.json has inside \"compilerOptions\", for example { \"target\": \"ES2022\" }."
+        ]);
+    }
+
+    return objAssign(converted, result.options || {});
+}
+
+/**
+ * The compiler options test files are compiled with, the same ones for every target: the runner's
+ * defaults, then the project's own, then the config file's `tsconfig` object, and last the few the runner
+ * depends on.
+ *
+ * @param ts - The TypeScript module.
+ * @param projectOptions - The project's options, or `null` when there is no project that can be read.
+ * @param overrides - The config file's `tsconfig` object, if it has one.
+ * @param cwd - The directory any path in `overrides` is relative to.
+ * @param withMap - Whether to add an inline source map, holding the source as well. Never a separate
+ * one: asked for both, TypeScript only ever hands over the `.map`.
+ */
+function _buildCompilerOptions(ts: any, projectOptions: any, overrides: { [key: string]: any } | undefined, cwd: string, withMap: boolean): any {
+    const options: any = objAssign({}, {
+        target: ts.ScriptTarget.ES2018,
+        esModuleInterop: true,
+        skipLibCheck: true
+    }, projectOptions || {}, overrides ? _convertOverrides(ts, overrides, cwd) : {});
+
+    arrForEach(_BUILD_OUTPUT_OPTIONS, (name) => {
+        delete options[name];
+    });
+
+    return objAssign(options, {
+        module: ts.ModuleKind.CommonJS,
+        noEmit: false,
+        // A type error is reported by the type-check, when there is one; it never holds the output back
+        noEmitOnError: false,
+        emitDeclarationOnly: false,
+        declaration: false,
+        sourceMap: false,
+        inlineSourceMap: withMap,
+        inlineSources: withMap,
+        // TypeScript does not let `isolatedModules` go with it turned off
+        preserveConstEnums: options.isolatedModules ? undefined : false,
+        // With CommonJS modules it is an error for a file to have an `import` or an `export`
+        verbatimModuleSyntax: undefined,
+        // Without an `outDir`, a .js file of the project's own would be refused as its own output
+        suppressOutputPathCheck: true
+    });
+}
+
+/**
+ * What TypeScript says of options that do not go with those the runner has in place of the project's own
+ * (see {@link _buildCompilerOptions}), which the files are compiled and checked with all the same:
+ * - 5095 and 5110: a `moduleResolution` of "bundler", "node16" or "nodenext", with CommonJS modules.
+ * - 5096: `allowImportingTsExtensions`, with an output.
+ */
+const _OWN_OPTION_ERRORS = [ 5095, 5096, 5110 ];
+
+/**
+ * Per-process cache of TypeScript programs keyed by "<configPath>:<overrides>".
  * Creating a TypeScript program is expensive (it parses all project files). By caching the
  * program we pay that cost once per unique tsconfig per process run and reuse the same
  * program for every subsequent file in the module graph — mirroring the approach used by
@@ -265,6 +407,32 @@ export interface ICompileCacheStatus {
      * Why it rebuilt, or why caching does not apply. Empty when it was reused.
      */
     reason: string;
+}
+
+/** What the require hook compiled a file to. */
+export interface ICompiledFile {
+    /** The compiled text, its inline source map included. */
+    text: string;
+
+    /** That map, once something has needed it: `null` when the text has none. */
+    map?: any;
+}
+
+// By _compiledKey: the last compiled text of every file the require hook has loaded
+const _compiledFiles: { [key: string]: ICompiledFile } = {};
+
+function _compiledKey(fileName: string): string {
+    const normalized = path.resolve(fileName);
+
+    // Windows finds a file by any casing of its name, and a drive's letter in particular comes in both
+    return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+/**
+ * What the require hook compiled a file to, as Node ran it, or `null` for a file it did not load.
+ */
+export function getCompiledFile(fileName: string): ICompiledFile | null {
+    return _compiledFiles[_compiledKey(fileName)] || null;
 }
 
 let _cacheStatus: ICompileCacheStatus = { state: "off", checkSkipped: false, reason: "" };
@@ -323,51 +491,22 @@ export function invalidateTypeScriptProgramCache(): void {
     });
 }
 
-function _getOrCreateTsProgramEntry(ts: any, configPath: string, includeSourceMap: boolean, cwd?: string): typeof _tsProgCache[string] | null {
-    const cacheKey = configPath + ":" + (includeSourceMap ? "1" : "0");
+function _getOrCreateTsProgramEntry(ts: any, configPath: string, includeSourceMap: boolean, cwd: string, overrides?: { [key: string]: any }): typeof _tsProgCache[string] | null {
+    const cacheKey = configPath + ":" + (overrides ? JSON.stringify(overrides) : "");
     if (_tsProgCache[cacheKey]) {
         return _tsProgCache[cacheKey];
     }
 
-    const loadedConfig = _readTsConfig(ts, configPath);
-    if (loadedConfig.error) {
+    const project = _readProject(ts, configPath);
+    if (!project || !project.valid || !ts.createProgram) {
         return null;
     }
 
-    const parsed = ts.parseJsonConfigFileContent(loadedConfig.config, ts.sys, path.dirname(configPath));
-    if (!parsed || (parsed.errors && parsed.errors.length)) {
-        return null;
-    }
-
-    if (!ts.createProgram) {
-        return null;
-    }
-
-    const compilerOptions: any = objAssign({}, parsed.options || {}, {
-        module: ts.ModuleKind.CommonJS,
-        target: ts.ScriptTarget.ES2018,
-        esModuleInterop: true,
-        noEmit: false,
-        emitDeclarationOnly: false,
-        declaration: false,
-        // Setting both sourceMap and inlineSourceMap simultaneously causes TypeScript to only
-        // call the write callback for the .map file (never the .js), so outputText stays null.
-        // Use inlineSourceMap exclusively when source maps are needed.
-        // inlineSources embeds the actual source text (base64) directly in the map, so the
-        // browser/worker runner (the only consumer of includeSourceMap=true, cached under a
-        // separate Program entry -- see the cache key above) doesn't need a second network
-        // fetch to show "authored" source in DevTools; module scripts are now served at URLs
-        // that mirror the real project layout, so a separate fetchable "original source" URL
-        // can't be assumed to exist at all. Left off for includeSourceMap=false (Node target
-        // and other consumers), which never reaches this branch.
-        sourceMap: false,
-        inlineSourceMap: !!includeSourceMap,
-        inlineSources: !!includeSourceMap,
-        preserveConstEnums: false
-    });
-
+    // The map holds the source text as well, so DevTools needs no second request to show the file as it
+    // was written: the page is served each module at the URL of its real path, compiled.
+    const compilerOptions: any = _buildCompilerOptions(ts, project.options, overrides, cwd, includeSourceMap);
     const useCaseSensitiveFileNames = !!(ts.sys && ts.sys.useCaseSensitiveFileNames);
-    const fileNames: string[] = (parsed.fileNames || []).slice(0);
+    const fileNames: string[] = project.fileNames.slice(0);
     const program = ts.createProgram(fileNames, compilerOptions);
     const emittedCache: { [fileKey: string]: string } = {};
 
@@ -387,7 +526,7 @@ function _getOrCreateTsProgramEntry(ts: any, configPath: string, includeSourceMa
     // and `_checkedPrograms` stops a rebuilt Program being re-checked needlessly.
     if (_graphTypeCheck && !_checkedPrograms[cacheKey]) {
         _checkedPrograms[cacheKey] = true;
-        _throwOnProgramErrors(ts, program, cwd || path.dirname(configPath));
+        _throwOnProgramErrors(ts, program, cwd, configPath);
     }
 
     const entry = {
@@ -402,26 +541,31 @@ function _getOrCreateTsProgramEntry(ts: any, configPath: string, includeSourceMa
     return entry;
 }
 
-function _emitTypeScriptWithProgram(filePath: string, cwd: string, includeSourceMap: boolean, projectPath?: string): string | null {
+/**
+ * The project a file is compiled with: the one asked for, or else the nearest above the file. `null` when
+ * there is none.
+ */
+function _findProject(filePath: string, cwd: string, projectPath?: string): string | null {
+    const configPath = projectPath ? path.resolve(cwd, projectPath) : _findNearestTsConfig(path.resolve(filePath));
+
+    // eslint-disable-next-line security/detect-non-literal-fs-filename
+    return configPath && fs.existsSync(configPath) ? configPath : null;
+}
+
+function _emitTypeScriptWithProgram(filePath: string, cwd: string, includeSourceMap: boolean, projectPath?: string, overrides?: { [key: string]: any }): string | null {
     const ts = loadTypescript(cwd);
     const fullFilePath = path.resolve(filePath);
-    const configPath = projectPath ? path.resolve(cwd, projectPath) : _findNearestTsConfig(fullFilePath);
-
+    const configPath = _findProject(filePath, cwd, projectPath);
     if (!configPath) {
         return null;
     }
 
-    // eslint-disable-next-line security/detect-non-literal-fs-filename
-    if (!fs.existsSync(configPath)) {
-        return null;
-    }
-
-    const entry = _getOrCreateTsProgramEntry(ts, configPath, includeSourceMap, cwd);
+    const entry = _getOrCreateTsProgramEntry(ts, configPath, includeSourceMap, cwd, overrides);
     if (!entry) {
         return null;
     }
 
-    const fileKey = _normCasePath(fullFilePath, entry.useCaseSensitiveFileNames);
+    const fileKey = _normCasePath(fullFilePath, entry.useCaseSensitiveFileNames) + (includeSourceMap ? "?map" : "");
 
     // Return cached emission if available (each file is only compiled once per program).
     if (entry.emittedCache[fileKey] !== undefined) {
@@ -437,14 +581,7 @@ function _emitTypeScriptWithProgram(filePath: string, cwd: string, includeSource
     if (!sourceFile) {
         const normalizedFull = _normCasePath(fullFilePath, entry.useCaseSensitiveFileNames);
         const rootNames = entry.fileNames.slice(0);
-        let found = false;
-        for (let lp = 0; lp < rootNames.length; lp++) {
-            if (_normCasePath(rootNames[lp], entry.useCaseSensitiveFileNames) === normalizedFull) {
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
+        if (!arrSome(rootNames, (rootName) => _normCasePath(rootName, entry.useCaseSensitiveFileNames) === normalizedFull)) {
             rootNames.push(fullFilePath);
         }
 
@@ -461,6 +598,11 @@ function _emitTypeScriptWithProgram(filePath: string, cwd: string, includeSource
 
     let outputText: string | null = null;
     const normalizedSourceFile = _normCasePath(path.resolve(sourceFile.fileName), entry.useCaseSensitiveFileNames);
+
+    // Whether to add a map is read as a file is emitted, from the options the program was made with. So one
+    // program does for both: a run without maps makes one only for a file a failure is in
+    entry.compilerOptions.inlineSourceMap = includeSourceMap;
+    entry.compilerOptions.inlineSources = includeSourceMap;
 
     program.emit(sourceFile, (fileName: string, text: string, _bom?: boolean, _onError?: (message: string) => void, sourceFiles?: any[]) => {
         if (!/\.js$/i.test(fileName)) {
@@ -494,17 +636,18 @@ function _emitTypeScriptWithProgram(filePath: string, cwd: string, includeSource
  * the Program it uses for emission. Checking diagnostics directly against that same Program
  * gets the same "fail the run on type errors" behavior for roughly half the cost.
  */
-function _throwOnProgramErrors(ts: any, program: any, cwd: string): void {
-    _throwOnDiagnostics(ts, ts.getPreEmitDiagnostics(program), cwd);
+function _throwOnProgramErrors(ts: any, program: any, cwd: string, projectPath: string): void {
+    _throwOnDiagnostics(ts, ts.getPreEmitDiagnostics(program), cwd, projectPath, program);
 }
 
 /**
  * Formats and throws if `diagnostics` contains anything error-level. Shared by the whole-program
  * check above and the incremental builder check below, which collect their diagnostics differently
- * but report them identically.
+ * but report them identically. The error names the project and every file of the program, as a type
+ * error in one file is as often put right in another.
  */
-function _throwOnDiagnostics(ts: any, diagnostics: any[], cwd: string): void {
-    const errors = (diagnostics || []).filter((d: any) => d.category === ts.DiagnosticCategory.Error);
+function _throwOnDiagnostics(ts: any, diagnostics: any[], cwd: string, projectPath: string, program: any): void {
+    const errors = (diagnostics || []).filter((d: any) => d.category === ts.DiagnosticCategory.Error && arrIndexOf(_OWN_OPTION_ERRORS, d.code) === -1);
     if (!errors.length) {
         return;
     }
@@ -521,7 +664,8 @@ function _throwOnDiagnostics(ts: any, diagnostics: any[], cwd: string): void {
 
     // A type error in the user's own code, fully described by the formatted diagnostic above --
     // a runner stack trace on top of it adds nothing but noise.
-    throw _markUserError(new Error("TypeScript compile failed with " + errors.length + " error(s):\n" + formatted));
+    throw _markUserError(new Error("TypeScript compile failed with " + errors.length + " error(s):\n" + formatted), undefined,
+        [ projectPath ].concat(arrMap(program.getSourceFiles(), (sourceFile: any) => path.resolve(sourceFile.fileName))));
 }
 
 /**
@@ -612,7 +756,7 @@ function _createCheckedProgram(ts: any, rootNames: string[], compilerOptions: an
         // The root set is part of the key: a run-scoped check (see _resolveCheckRoots) and a
         // whole-project one describe different work, and sharing one state file between them would
         // have each invalidating the other's on every alternation.
-        const fingerprint = optionsFingerprint(ts.version, compilerOptions) + hashText(rootNames.join("\n")).substring(0, 16);
+        const fingerprint = optionsFingerprint(ts.version, compilerOptions) + rootsKey(rootNames);
         const infoPath = buildInfoPath(getCacheDir(cwd), projectPath, fingerprint);
 
         if (infoPath) {
@@ -630,7 +774,7 @@ function _createCheckedProgram(ts: any, rootNames: string[], compilerOptions: an
                     // The state could not be saved; the next run simply starts from scratch.
                 }
 
-                _throwOnDiagnostics(ts, diagnostics, cwd);
+                _throwOnDiagnostics(ts, diagnostics, cwd, projectPath, builder.getProgram());
 
                 return builder.getProgram();
             }
@@ -638,7 +782,7 @@ function _createCheckedProgram(ts: any, rootNames: string[], compilerOptions: an
     }
 
     const program = ts.createProgram(rootNames, compilerOptions);
-    _throwOnProgramErrors(ts, program, cwd);
+    _throwOnProgramErrors(ts, program, cwd, projectPath);
 
     return program;
 }
@@ -755,39 +899,15 @@ export function registerTypeScriptHook(projectPath: string, cwd: string, checkDi
     const ts = loadTypescript(cwd);
     const fullProjectPath = path.resolve(cwd, projectPath);
     let projectFileNames: string[] = [];
-
-    let compilerOptions: any = {
-        module: ts.ModuleKind.CommonJS,
-        target: ts.ScriptTarget.ES2018,
-        esModuleInterop: true,
-        // Defaults to on so mismatches between the project's pinned `typescript` and its
-        // `@types/*` packages (eg. `@types/node` shipping typings for a newer TS than is
-        // installed) surface as broken *ambient* lib declarations, not project bugs -- those
-        // errors live in node_modules/*.d.ts, not in any file this run actually compiles.
-        // A project can still opt back into full lib checking via its own tsconfig, since
-        // parsed.options is merged over this default below.
-        skipLibCheck: true,
-        // Always emit an inline source map (see the matching override below): this hook is
-        // used for the node target, where coverage -- when present -- comes from an external
-        // `nyc` process wrapping this require hook, not from a `--coverage` flag this
-        // function can see. Without a map, nyc's istanbul instrumentation runs directly
-        // against this hook's already-transpiled output (comments/type-only constructs
-        // erased per the project's own tsconfig, e.g. removeComments), so recorded
-        // statement/line positions drift further from the real .ts source the deeper into
-        // the file they are -- exactly the "Uncovered Line #s" mismatch this fixes.
-        sourceMap: false,
-        inlineSourceMap: true,
-        inlineSources: true
-    };
+    let projectOptions: any = null;
 
     // eslint-disable-next-line security/detect-non-literal-fs-filename
     if (fs.existsSync(fullProjectPath)) {
-        const loadedConfig = _readTsConfig(ts, fullProjectPath);
-        if (!loadedConfig.error) {
-            const parsed = ts.parseJsonConfigFileContent(loadedConfig.config, ts.sys, path.dirname(fullProjectPath));
-            if (!parsed.errors || !parsed.errors.length) {
-                compilerOptions = objAssign({}, compilerOptions, parsed.options || {});
-                projectFileNames = parsed.fileNames || [];
+        const project = _readProject(ts, fullProjectPath);
+        if (project) {
+            projectOptions = project.options;
+            if (project.valid) {
+                projectFileNames = project.fileNames;
                 // Publish the resolved list for `getProjectFileNames` -- the type-check scope
                 // check needs exactly this set, and the project has just been parsed to get it.
                 _projectFileNamesCache[fullProjectPath] = projectFileNames.slice(0);
@@ -795,28 +915,9 @@ export function registerTypeScriptHook(projectPath: string, cwd: string, checkDi
         }
     }
 
-    // Explicit overrides (eg. from a `tsconfig` object in the tripwire config) win over
-    // whatever the loaded project file specifies, but still fall below the hook's own
-    // hardcoded requirements immediately below -- module/noEmit/sourceMap etc. aren't really
-    // "tsconfig settings" so much as invariants this require hook needs to stay functional
-    // (eg. emitting real ESNext modules instead of CommonJS would make the emitted code
-    // un-`require()`-able), so those keep having the final word even over an explicit override.
-    if (tsconfigOverrides) {
-        compilerOptions = objAssign({}, compilerOptions, tsconfigOverrides);
-    }
-
-    compilerOptions.module = ts.ModuleKind.CommonJS;
-    compilerOptions.noEmit = false;
-    compilerOptions.emitDeclarationOnly = false;
-    compilerOptions.declaration = false;
-    // Re-assert inline source maps after merging the project's tsconfig above: setting both
-    // sourceMap and inlineSourceMap causes TypeScript to only invoke the emit write callback
-    // for the .map file (never the .js), leaving outputText null, so sourceMap must stay off
-    // here regardless of what the tsconfig says.
-    compilerOptions.sourceMap = false;
-    compilerOptions.inlineSourceMap = true;
-    compilerOptions.inlineSources = true;
-    compilerOptions.preserveConstEnums = false;
+    // Always with a source map: coverage on the node target comes from an nyc process around this one,
+    // which this function cannot see, and without the map nyc would count the lines of the compiled text
+    const compilerOptions: any = _buildCompilerOptions(ts, projectOptions, tsconfigOverrides, cwd, true);
 
     const options: ICompileHookOptions = hookOptions || {};
     const useCaseSensitiveFileNames = !!ts.sys.useCaseSensitiveFileNames;
@@ -869,7 +970,11 @@ export function registerTypeScriptHook(projectPath: string, cwd: string, checkDi
      * check it at all.
      */
     const programLocks = cacheDir && !isolated ? lockSignatures(cwd) : [];
-    const cachedManifest = cacheDir && !isolated ? readProgramManifest(cacheDir, fullProjectPath, emitFingerprint) : null;
+    // A check rooted at the run's own files (see _resolveCheckRoots) keeps a manifest for each set of
+    // them, as its .tsbuildinfo does: one shared by every glob was replaced by each in turn, so a run
+    // alternating between two never found its own
+    const manifestRoots = emitRootNames !== projectFileNames ? emitRootNames : null;
+    const cachedManifest = cacheDir && !isolated ? readProgramManifest(cacheDir, fullProjectPath, emitFingerprint, manifestRoots) : null;
     const manifestCheck = cacheDir && !isolated
         ? checkProgramManifest(cachedManifest, emitFingerprint, emitRootNames, programLocks)
         : { current: false, reason: isolated ? "each file is compiled on its own, and reused while its text is unchanged" : "the compile cache is disabled" };
@@ -926,7 +1031,7 @@ export function registerTypeScriptHook(projectPath: string, cwd: string, checkDi
         arrForEach(sourceFiles, (sourceFile) => {
             recordedFiles[_normalizePath(sourceFile)] = true;
         });
-        writeProgramManifest(cacheDir, fullProjectPath, manifest);
+        writeProgramManifest(cacheDir, fullProjectPath, manifest, manifestRoots);
     }
 
     /**
@@ -941,15 +1046,7 @@ export function registerTypeScriptHook(projectPath: string, cwd: string, checkDi
             return false;
         }
 
-        let unrecorded = false;
-        arrForEach(theProgram.getSourceFiles() || [], (sourceFile: any) => {
-            if (!recordedFiles[_normalizePath(sourceFile.fileName)]) {
-                unrecorded = true;
-                return -1;
-            }
-        });
-
-        return unrecorded;
+        return arrSome(theProgram.getSourceFiles() || [], (sourceFile: any) => !recordedFiles[_normalizePath(sourceFile.fileName)]);
     }
 
     if (checkDiagnostics && !skipCheck && ts.createProgram && projectFileNames.length) {
@@ -1044,15 +1141,7 @@ export function registerTypeScriptHook(projectPath: string, cwd: string, checkDi
         activeProgram.emit(sourceFile, (fileName: string, text: string, _bom?: boolean, _onError?: (message: string) => void, sourceFiles?: any[]) => {
             if (/\.js$/i.test(fileName)) {
                 if (sourceFiles && sourceFiles.length) {
-                    let include = false;
-                    for (let lp = 0; lp < sourceFiles.length; lp++) {
-                        if (_normalizePath(sourceFiles[lp].fileName) === sourceFileName) {
-                            include = true;
-                            break;
-                        }
-                    }
-
-                    if (include) {
+                    if (arrSome(sourceFiles, (emitted: any) => _normalizePath(emitted.fileName) === sourceFileName)) {
                         outputText = text;
                     }
                 } else if (outputText === null) {
@@ -1163,52 +1252,37 @@ export function registerTypeScriptHook(projectPath: string, cwd: string, checkDi
             emittedCache[cacheKey] = outputText || "";
         }
 
+        _compiledFiles[_compiledKey(filename)] = { text: outputText || "" };
         module._compile(outputText || "", filename);
     };
 
     extensionRegistry[".tsx"] = extensionRegistry[".ts"];
 }
 
-export function transpileTypeScriptSource(filePath: string, source: string, cwd: string, projectPath?: string): string {
-    const programOutput = _emitTypeScriptWithProgram(filePath, cwd, false, projectPath);
+/**
+ * Compiles a file through its project's program or, when that has nothing for it, on its own with the same
+ * options.
+ */
+function _transpile(filePath: string, source: string, cwd: string, withMap: boolean, projectPath?: string, overrides?: { [key: string]: any }): string {
+    const programOutput = _emitTypeScriptWithProgram(filePath, cwd, withMap, projectPath, overrides);
     if (programOutput !== null) {
         return programOutput;
     }
 
     const ts = loadTypescript(cwd);
-    const transpiled = ts.transpileModule(source, {
-        compilerOptions: {
-            module: ts.ModuleKind.CommonJS,
-            target: ts.ScriptTarget.ES2018,
-            esModuleInterop: true,
-            sourceMap: false,
-            inlineSourceMap: false,
-            inlineSources: false
-        },
-        fileName: filePath
-    });
+    const configPath = _findProject(filePath, cwd, projectPath);
+    const project = configPath ? _readProject(ts, configPath) : null;
 
-    return transpiled.outputText;
+    return ts.transpileModule(source, {
+        compilerOptions: _buildCompilerOptions(ts, project ? project.options : null, overrides, cwd, withMap),
+        fileName: filePath
+    }).outputText;
 }
 
-export function transpileTypeScriptSourceWithMap(filePath: string, source: string, cwd: string, projectPath?: string): string {
-    const programOutput = _emitTypeScriptWithProgram(filePath, cwd, true, projectPath);
-    if (programOutput !== null) {
-        return programOutput;
-    }
+export function transpileTypeScriptSource(filePath: string, source: string, cwd: string, projectPath?: string, tsconfigOverrides?: { [key: string]: any }): string {
+    return _transpile(filePath, source, cwd, false, projectPath, tsconfigOverrides);
+}
 
-    const ts = loadTypescript(cwd);
-    const transpiled = ts.transpileModule(source, {
-        compilerOptions: {
-            module: ts.ModuleKind.CommonJS,
-            target: ts.ScriptTarget.ES2018,
-            esModuleInterop: true,
-            sourceMap: true,
-            inlineSourceMap: true,
-            inlineSources: true
-        },
-        fileName: filePath
-    });
-
-    return transpiled.outputText;
+export function transpileTypeScriptSourceWithMap(filePath: string, source: string, cwd: string, projectPath?: string, tsconfigOverrides?: { [key: string]: any }): string {
+    return _transpile(filePath, source, cwd, true, projectPath, tsconfigOverrides);
 }

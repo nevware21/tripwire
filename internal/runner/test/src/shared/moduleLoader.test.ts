@@ -8,8 +8,9 @@
 
 import * as tripwire from "@nevware21/tripwire";
 import { assert } from "@nevware21/tripwire";
+import { objGetPrototypeOf, objHasOwnProperty } from "@nevware21/ts-utils";
 import {
-    applyTestSettings, buildSuite, createRequire, getBrowserLoaderContext, ILoaderContext, installDefineRegistry, setTripwireGlobals
+    applyTestSettings, buildSuite, createRequire, getBrowserLoaderContext, ILoaderContext, installDefineRegistry, installProcessShim, setTripwireGlobals
 } from "../../../src/shared/moduleLoader";
 
 /**
@@ -41,6 +42,19 @@ describe("shared module loader", () => {
             scope.__tripwireDefine__("a", factory);
             assert.equal(registry["a"], factory);
         });
+
+        it("keeps a module whose id is __proto__ as an entry, in a registry with no prototype", () => {
+            const scope: any = {};
+            const registry = installDefineRegistry(scope);
+            const factory = () => {};
+
+            assert.isNull(objGetPrototypeOf(registry), "the registry has no prototype");
+            scope.__tripwireDefine__("__proto__", factory);
+
+            assert.isTrue(objHasOwnProperty(registry, "__proto__"), "an entry, rather than the registry's prototype");
+            assert.equal(registry["__proto__"], factory);
+            assert.isNull(objGetPrototypeOf(registry), "and it still has none");
+        });
     });
 
     describe("createRequire", () => {
@@ -63,20 +77,20 @@ describe("shared module loader", () => {
             assert.equal(first, second, "the module is cached");
             assert.equal(calls, 1);
 
-            // (require, module, exports, global, globalThis, window, self, process, id, dirname)
-            assert.equal(received[0], req);
+            // (require, module, exports, global, globalThis, window, self, id, dirname)
+            assert.isFunction(received[0]);
             assert.equal(received[1].id, "lib/a.js");
             assert.equal(received[3], ctx.global);
             assert.equal(received[4], ctx.globalThis);
             assert.equal(received[5], ctx.window);
             assert.equal(received[6], ctx.self);
-            assert.equal(received[8], "lib/a.js");
-            assert.equal(received[9], "lib", "the dirname is the id's folder");
+            assert.equal(received[7], "lib/a.js");
+            assert.equal(received[8], "lib", "the dirname is the id's folder");
         });
 
         it("resolves nested requires between factories and uses / for a root level id", () => {
             const factories: Record<string, Function> = {
-                "b.js": function (require: any, module: any, exports: any, g: any, gt: any, w: any, s: any, process: any, id: string, dirname: string) {
+                "b.js": function (require: any, module: any, exports: any, g: any, gt: any, w: any, s: any, id: string, dirname: string) {
                     exports.dirname = dirname;
                     exports.fromA = require("lib/a.js").value;
                 },
@@ -94,7 +108,79 @@ describe("shared module loader", () => {
         it("throws for an id that was never defined", () => {
             const req = createRequire({}, ctx);
 
-            assert.throws(() => req("missing.js"), "Module not found in registry: missing.js");
+            let error: any;
+            try {
+                req("missing.js");
+            } catch (e) {
+                error = e;
+            }
+
+            assert.includes(error.message, "Cannot find module 'missing.js': it is neither installed nor one of the tests' own");
+            assert.equal(error.code, "MODULE_NOT_FOUND", "as Node marks it");
+        });
+
+        it("names the module that requires one that is not there, which can do without it", () => {
+            const req = createRequire({
+                "needs.js": (require: any) => {
+                    require("fs");
+                },
+                "asks.js": (require: any, module: any) => {
+                    try {
+                        require("fs");
+                    } catch (e: any) {
+                        module.exports = "no " + e.code;
+                    }
+                }
+            }, ctx);
+
+            assert.throws(() => req("needs.js"), "Cannot find module 'fs' (required by needs.js): ");
+            assert.equal(req("asks.js"), "no MODULE_NOT_FOUND");
+        });
+
+        it("gives the error of a module that failed to each that requires it, rather than the part of it that ran", () => {
+            let runs = 0;
+            const req = createRequire({
+                "fails.js": (_require: any, _module: any, exports: any) => {
+                    runs++;
+                    exports.half = true;
+                    throw new Error("failed as it loaded");
+                }
+            }, ctx);
+
+            assert.throws(() => req("fails.js"), "failed as it loaded");
+            assert.throws(() => req("fails.js"), "failed as it loaded");
+            assert.equal(runs, 2);
+        });
+
+        it("gives two modules that require each other what each had by then", () => {
+            const req = createRequire({
+                "a.js": (require: any, _module: any, exports: any) => {
+                    exports.early = 1;
+                    exports.seen = require("b.js").seen;
+                },
+                "b.js": (require: any, _module: any, exports: any) => {
+                    exports.seen = require("a.js").early;
+                }
+            }, ctx);
+
+            assert.equal(req("a.js").seen, 1);
+        });
+
+        it("loads and caches a module whose id is __proto__, as it does any other", () => {
+            const scope: any = {};
+            let runs = 0;
+            installDefineRegistry(scope);
+            scope.__tripwireDefine__("__proto__", (_require: any, module: any) => {
+                runs++;
+                module.exports = { loaded: true };
+            });
+
+            const req = createRequire(scope.__tripwireModules__, ctx);
+            const first = req("__proto__");
+
+            assert.deepEqual(first, { loaded: true });
+            assert.equal(req("__proto__"), first, "the module is cached");
+            assert.equal(runs, 1, "rather than run again, as it would were the cache's prototype replaced");
         });
 
         it("rejects inherited ids and non-function factories with a TripwireError", () => {
@@ -106,7 +192,7 @@ describe("shared module loader", () => {
             }
 
             assert.isInstanceOf(inheritedError, tripwire.TripwireError);
-            assert.equal(inheritedError.message, "Module not found in registry: constructor");
+            assert.includes(inheritedError.message, "Cannot find module 'constructor'");
 
             let invalidFactoryError: any;
             try {
@@ -119,14 +205,10 @@ describe("shared module loader", () => {
             assert.equal(invalidFactoryError.message, "Invalid module factory in registry: invalid.js");
         });
 
-        it("supplies a process shim that behaves like a colour capable terminal", async () => {
-            let shim: any = null;
-            const req = createRequire({
-                "p.js": function (require: any, module: any, exports: any, g: any, gt: any, w: any, s: any, process: any) {
-                    shim = process;
-                }
-            }, ctx);
-            req("p.js");
+        it("supplies a process that behaves like a colour capable terminal", async () => {
+            const scope: any = {};
+            createRequire({}, { global: scope, globalThis: scope, window: scope, self: scope });
+            const shim = scope.process;
 
             assert.equal(shim.env.FORCE_COLOR, "1");
             assert.equal(shim.platform, "linux");
@@ -141,6 +223,31 @@ describe("shared module loader", () => {
             await Promise.resolve();
             await Promise.resolve();
             assert.isTrue(ticked);
+        });
+
+        it("makes process a global that a test can replace, put back and delete", () => {
+            const scope: any = {};
+            installProcessShim(scope);
+
+            const shim = scope.process;
+            assert.deepEqual(Object.keys(scope), [], "it is no more listed than any other global");
+
+            scope.process = { platform: "win32" };
+            assert.equal(scope.process.platform, "win32");
+            scope.process = shim;
+            assert.equal(scope.process, shim);
+            assert.isTrue(delete scope.process);
+            assert.isUndefined(scope.process);
+        });
+
+        it("leaves a process that is already there alone", () => {
+            const own = { platform: "own" };
+            const scope: any = { process: own };
+
+            installProcessShim(scope);
+            installProcessShim(null);
+
+            assert.equal(scope.process, own);
         });
     });
 
@@ -222,6 +329,27 @@ describe("shared module loader", () => {
             assert.equal(suite.suites[0].description, "one");
             assert.equal(suite.suites[1].description, "two");
             assert.equal(suite.suites[1].tests[0].timeout, 250);
+        });
+
+        it("closes an async describe as its callback returns, and keeps what it declares after an await in the suite's root, as Mocha does", async () => {
+            const factories: Record<string, Function> = {
+                "test/async.test.js": function () {
+                    tripwire.describe("async", async () => {
+                        tripwire.it("before the await", () => {});
+                        await Promise.resolve();
+                        tripwire.it("after the await", () => {});
+                    });
+                    tripwire.describe("next", () => {
+                        tripwire.it("is not nested", () => {});
+                    });
+                }
+            };
+
+            const suite = await buildSuite(tripwire, createRequire(factories, ctx), { entryIds: ["test/async.test.js"] }, {});
+
+            assert.deepEqual(suite.suites.map((child: any) => child.description), ["async", "next"]);
+            assert.deepEqual(suite.suites[0].tests.map((test: any) => test.description), ["before the await"]);
+            assert.deepEqual(suite.tests.map((test: any) => test.description), ["after the await"], "built into this suite: the loading waits for it");
         });
 
         it("builds an empty suite for a payload without entries and skips the settings pass", async () => {

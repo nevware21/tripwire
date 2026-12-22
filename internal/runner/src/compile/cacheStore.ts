@@ -10,7 +10,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { isFunction, objHasOwnProperty, strStartsWith, strSubstring } from "@nevware21/ts-utils";
+import { arrEvery, arrMap, isArray, isFunction, isString, objHasOwnProperty, strStartsWith, strSubstring, strUpper } from "@nevware21/ts-utils";
 
 /**
  * The directory name created under `node_modules/.cache` (the convention shared by babel, eslint,
@@ -36,6 +36,20 @@ function _mkDir(dir: string, mode?: number): boolean {
     } catch (e) {
         return false;
     }
+}
+
+/**
+ * A path as the cache keys it: with forward slashes, and with a Windows drive letter in upper case.
+ * `d:\proj` and `D:\proj` are one folder, and which a run is given depends on how its shell got
+ * there, so keying by either as written kept two caches of one project.
+ *
+ * @param filePath - An absolute path.
+ * @returns The path to key by.
+ */
+function _keyPath(filePath: string): string {
+    const slashed = filePath.replace(/\\/g, "/");
+
+    return /^[a-z]:\//.test(slashed) ? strUpper(strSubstring(slashed, 0, 1)) + strSubstring(slashed, 1) : slashed;
 }
 
 /**
@@ -68,7 +82,7 @@ function _tempCacheDir(resolvedCwd: string): string | null {
     }
 
     const uid = isFunction(process.getuid) ? process.getuid() : -1;
-    const dir = path.join(os.tmpdir(), _CACHE_DIR_NAME + "-" + (uid >= 0 ? uid + "-" : "") + strSubstring(hashText(resolvedCwd), 0, 16));
+    const dir = path.join(os.tmpdir(), _CACHE_DIR_NAME + "-" + (uid >= 0 ? uid + "-" : "") + strSubstring(hashText(_keyPath(resolvedCwd)), 0, 16));
     if (!_mkDir(dir, 0o700)) {
         return null;
     }
@@ -252,15 +266,52 @@ function _touch(target: string): void {
 }
 
 /**
- * Removes emit entries nothing has read for {@link _PRUNE_MAX_AGE_MS}, at most once per
- * {@link _PRUNE_INTERVAL_MS} per cache directory.
+ * Removes the files directly inside `dir` that were not used within `maxAgeMs` of `now`.
+ * @returns How many it removed.
+ */
+function _pruneFiles(dir: string, now: number, maxAgeMs: number): number {
+    let removed = 0;
+    let entries: string[];
+    try {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename
+        entries = fs.readdirSync(dir);
+    } catch (e) {
+        // Not there yet, or it cannot be read: nothing to prune.
+        return 0;
+    }
+
+    for (let ep = 0; ep < entries.length; ep++) {
+        const entry = path.join(dir, entries[ep]);
+        try {
+            // eslint-disable-next-line security/detect-non-literal-fs-filename
+            const stat = fs.statSync(entry);
+            // A leftover temporary from an interrupted write is judged the same way.
+            if (stat.isFile() && now - stat.mtimeMs > maxAgeMs) {
+                // eslint-disable-next-line security/detect-non-literal-fs-filename
+                fs.unlinkSync(entry);
+                removed++;
+            }
+        } catch (e) {
+            // Gone already, or unreadable: either way there is nothing to remove.
+        }
+    }
+
+    return removed;
+}
+
+/**
+ * Removes emit entries nothing has read for {@link _PRUNE_MAX_AGE_MS}, and program manifests and
+ * `.tsbuildinfo` files no run has used for as long, at most once per {@link _PRUNE_INTERVAL_MS}
+ * per cache directory.
  *
  * Whole-program entries are keyed by the signature of every input the program had, so a single
  * edit orphans the complete emit set of the previous run and nothing ever refers to it again;
  * isolated entries are orphaned one at a time as files change. Neither kind can be enumerated from
  * a manifest, and several projects and modes share one directory, so entries are judged by when
  * they were last read (see {@link _touch}) rather than by what currently refers to them. Deleting
- * a live entry is only a miss, so the sweep errs towards deleting.
+ * a live entry is only a miss, so the sweep errs towards deleting. A run-scoped check keeps a
+ * manifest and a `.tsbuildinfo` for each set of files it was rooted at, so those are left behind
+ * the same way, one for every glob no longer run.
  *
  * @param cacheDir - The directory from {@link getCacheDir}, or `null` to do nothing.
  * @param now - The current time, overridable by tests.
@@ -296,29 +347,7 @@ export function pruneEmitCache(cacheDir: string | null, now?: number, maxAgeMs?:
         const buckets = fs.readdirSync(emitDir);
         for (let bp = 0; bp < buckets.length; bp++) {
             const bucket = path.join(emitDir, buckets[bp]);
-            let entries: string[];
-            try {
-                // eslint-disable-next-line security/detect-non-literal-fs-filename
-                entries = fs.readdirSync(bucket);
-            } catch (e) {
-                continue;
-            }
-
-            for (let ep = 0; ep < entries.length; ep++) {
-                const entry = path.join(bucket, entries[ep]);
-                try {
-                    // eslint-disable-next-line security/detect-non-literal-fs-filename
-                    const stat = fs.statSync(entry);
-                    // A leftover temporary from an interrupted write is judged the same way.
-                    if (stat.isFile() && theNow - stat.mtimeMs > theMaxAge) {
-                        // eslint-disable-next-line security/detect-non-literal-fs-filename
-                        fs.unlinkSync(entry);
-                        removed++;
-                    }
-                } catch (e) {
-                    // Gone already, or unreadable: either way there is nothing to remove.
-                }
-            }
+            removed += _pruneFiles(bucket, theNow, theMaxAge);
 
             try {
                 // eslint-disable-next-line security/detect-non-literal-fs-filename
@@ -333,6 +362,11 @@ export function pruneEmitCache(cacheDir: string | null, now?: number, maxAgeMs?:
     } catch (e) {
         // No emit directory yet, or it cannot be read: nothing to prune.
     }
+
+    // A manifest is marked as used whenever one is read (see readProgramManifest), and a run that
+    // checks rewrites its .tsbuildinfo
+    removed += _pruneFiles(path.join(cacheDir, "program"), theNow, theMaxAge);
+    removed += _pruneFiles(path.join(cacheDir, "tsbuildinfo"), theNow, theMaxAge);
 
     try {
         // eslint-disable-next-line security/detect-non-literal-fs-filename
@@ -447,7 +481,8 @@ export interface IProgramManifest {
 
     /**
      * Every source file the program actually used -- project files, dependency `.d.ts` files and the
-     * compiler's own libs -- with a digest of its content.
+     * compiler's own libs -- with a digest of its content, and for a file inside `node_modules` its
+     * size and times as well (see {@link checkProgramManifest}).
      */
     files: string[][];
 
@@ -473,6 +508,42 @@ export function hashFile(filePath: string): string | null {
     } catch (e) {
         return null;
     }
+}
+
+/**
+ * A file's size, modified time and change time, or `null` when it cannot be read. The change time
+ * is what an install cannot keep: a package's files may be given the times its archive recorded,
+ * but writing one sets its change time to now.
+ */
+function _statStamp(filePath: string): string | null {
+    try {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename
+        const stat = fs.statSync(filePath);
+
+        return stat.size + ":" + stat.mtimeMs + ":" + stat.ctimeMs;
+    } catch (e) {
+        return null;
+    }
+}
+
+/**
+ * Whether a program's file belongs to a dependency, or to the compiler's own libs: one that only an
+ * install changes.
+ */
+function _isDependencyFile(filePath: string): boolean {
+    return /[\\/]node_modules[\\/]/.test(filePath);
+}
+
+/**
+ * A digest of a program's root files, as part of a cache key: the same roots give the same key
+ * whichever case a Windows drive letter was given in.
+ *
+ * @param roots - The root file names.
+ * @returns The key.
+ * @since 0.2.0
+ */
+export function rootsKey(roots: string[]): string {
+    return strSubstring(hashText(arrMap(roots, (root) => _keyPath(path.resolve(root))).join("\n")), 0, 16);
 }
 
 /**
@@ -528,13 +599,15 @@ export function lockSignatures(cwd: string): string[][] {
  */
 export function createProgramManifest(fingerprint: string, roots: string[], sourceFiles: string[], locks: string[][], checked: boolean): IProgramManifest {
     const files: string[][] = [];
-    const parts: string[] = [ fingerprint, roots.join("\n") ];
+    const parts: string[] = [ fingerprint, arrMap(roots, _keyPath).join("\n") ];
 
     for (let lp = 0; lp < sourceFiles.length; lp++) {
+        // Taken before the digest, so that a change between the two is seen as a change next time
+        const stamp = _isDependencyFile(sourceFiles[lp]) ? _statStamp(sourceFiles[lp]) : null;
         const digest = hashFile(sourceFiles[lp]);
         if (digest) {
-            files.push([ sourceFiles[lp], digest ]);
-            parts.push(sourceFiles[lp] + "=" + digest);
+            files.push(stamp ? [ sourceFiles[lp], digest, stamp ] : [ sourceFiles[lp], digest ]);
+            parts.push(_keyPath(sourceFiles[lp]) + "=" + digest);
         }
     }
 
@@ -578,6 +651,12 @@ export interface IManifestCheck {
  * output and report the same diagnostics -- which is what lets a run reuse cached output, and skip a
  * check the manifest records as having passed.
  *
+ * A file inside `node_modules` -- a dependency's, or one of the compiler's own libs -- whose size,
+ * modified time and change time are as recorded is taken as unchanged without being read. Only an
+ * install changes one, which changes those too, and reading the whole of a large `@types` tree on
+ * every run would cost more than the run saves. One whose times differ is still read, so touching a
+ * file does not count as changing it.
+ *
  * The reason for a mismatch is reported rather than just the verdict, because "the cache did not
  * help" is otherwise indistinguishable from "the cache is not working", and one of those is worth
  * investigating.
@@ -593,7 +672,7 @@ export function checkProgramManifest(manifest: IProgramManifest | null, fingerpr
         return { current: false, reason: reason };
     }
 
-    if (!manifest || manifest.v !== 1) {
+    if (!_isManifest(manifest)) {
         return _no("nothing cached for this project yet");
     }
 
@@ -606,12 +685,12 @@ export function checkProgramManifest(manifest: IProgramManifest | null, fingerpr
     }
 
     for (let lp = 0; lp < roots.length; lp++) {
-        if (manifest.roots[lp] !== roots[lp]) {
+        if (_keyPath(manifest.roots[lp]) !== _keyPath(roots[lp])) {
             return _no("the project resolves to a different set of files");
         }
     }
 
-    const recordedLocks = manifest.locks || [];
+    const recordedLocks = manifest.locks;
     if (recordedLocks.length !== locks.length) {
         return _no("an install changed how imports resolve");
     }
@@ -622,41 +701,76 @@ export function checkProgramManifest(manifest: IProgramManifest | null, fingerpr
         }
     }
 
-    const files = manifest.files || [];
+    const files = manifest.files;
     if (!files.length) {
         return _no("nothing cached for this project yet");
     }
 
     for (let lp = 0; lp < files.length; lp++) {
-        if (hashFile(files[lp][0]) !== files[lp][1]) {
-            return _no(files[lp][0] + " changed");
+        const entry = files[lp];
+        if ((entry.length < 3 || _statStamp(entry[0]) !== entry[2]) && hashFile(entry[0]) !== entry[1]) {
+            return _no(entry[0] + " changed");
         }
     }
 
     return { current: true, reason: "" };
 }
 
-function _manifestPath(cacheDir: string, projectPath: string, fingerprint: string): string {
-    const key = hashText(path.resolve(projectPath).replace(/\\/g, "/") + "\n" + fingerprint).substring(0, 32);
+/**
+ * Whether every entry of `value` is an array of at least `size` strings.
+ */
+function _isStringRows(value: any, size: number): boolean {
+    return isArray(value) && arrEvery(value, (row: any) => isArray(row) && row.length >= size && arrEvery(row, isString));
+}
+
+/**
+ * Whether `manifest` has the shape {@link createProgramManifest} gives one. A manifest is read back
+ * from a file anyone may have edited, or another version written, and one that has some other shape
+ * is no record at all: a miss, rather than an error thrown out of the compile hook.
+ */
+function _isManifest(manifest: any): boolean {
+    return !!manifest && manifest.v === 1 && isString(manifest.fingerprint) && isString(manifest.signature) &&
+        isArray(manifest.roots) && arrEvery(manifest.roots, isString) &&
+        _isStringRows(manifest.files, 2) && _isStringRows(manifest.locks, 2);
+}
+
+/**
+ * Where a project's manifest is kept: one for each project and set of options, and for a run-scoped
+ * check one for each set of roots as well.
+ */
+function _manifestPath(cacheDir: string, projectPath: string, fingerprint: string, roots?: string[] | null): string {
+    const key = hashText(_keyPath(path.resolve(projectPath)) + "\n" + fingerprint + (roots ? "\n" + rootsKey(roots) : "")).substring(0, 32);
 
     return path.join(cacheDir, "program", key + ".json");
 }
 
 /**
  * Reads the manifest a previous run left for this project, or `null` when there is none (or it
- * cannot be read or parsed, which is treated the same way).
+ * cannot be read or parsed, or has some other shape, which are treated the same way). A manifest
+ * read is marked as used, so that {@link pruneEmitCache} keeps it.
+ *
+ * @param cacheDir - The directory from {@link getCacheDir}, or `null` when unavailable.
+ * @param projectPath - The absolute path of the tsconfig.
+ * @param fingerprint - The compiler/options digest from {@link optionsFingerprint}.
+ * @param roots - The roots of a check rooted at the run's own files (see `_resolveCheckRoots` in
+ * tsCompile.ts), which keeps a manifest for each set of them; `null` or omitted for the project's.
  */
-export function readProgramManifest(cacheDir: string | null, projectPath: string, fingerprint: string): IProgramManifest | null {
+export function readProgramManifest(cacheDir: string | null, projectPath: string, fingerprint: string, roots?: string[] | null): IProgramManifest | null {
     if (!cacheDir) {
         return null;
     }
 
     try {
+        const target = _manifestPath(cacheDir, projectPath, fingerprint, roots);
         // eslint-disable-next-line security/detect-non-literal-fs-filename
-        const text = fs.readFileSync(_manifestPath(cacheDir, projectPath, fingerprint), "utf8");
-        const manifest = JSON.parse(text);
+        const manifest = JSON.parse(fs.readFileSync(target, "utf8"));
+        if (!_isManifest(manifest)) {
+            return null;
+        }
 
-        return manifest && manifest.v === 1 ? manifest : null;
+        _touch(target);
+
+        return manifest;
     } catch (e) {
         return null;
     }
@@ -665,13 +779,18 @@ export function readProgramManifest(cacheDir: string | null, projectPath: string
 /**
  * Stores the manifest for a later run. Failures are ignored: the only consequence is that the next
  * run rebuilds and re-checks, exactly as it would have without any cache.
+ *
+ * @param cacheDir - The directory from {@link getCacheDir}, or `null` when unavailable.
+ * @param projectPath - The absolute path of the tsconfig.
+ * @param manifest - The manifest, from {@link createProgramManifest}.
+ * @param roots - As for {@link readProgramManifest}.
  */
-export function writeProgramManifest(cacheDir: string | null, projectPath: string, manifest: IProgramManifest): void {
+export function writeProgramManifest(cacheDir: string | null, projectPath: string, manifest: IProgramManifest, roots?: string[] | null): void {
     if (!cacheDir || !manifest) {
         return;
     }
 
-    const target = _manifestPath(cacheDir, projectPath, manifest.fingerprint);
+    const target = _manifestPath(cacheDir, projectPath, manifest.fingerprint, roots);
 
     try {
         if (!_mkDir(path.dirname(target))) {
@@ -717,7 +836,7 @@ export function buildInfoPath(cacheDir: string | null, projectPath: string, fing
         return null;
     }
 
-    const key = hashText(path.resolve(projectPath).replace(/\\/g, "/") + "\n" + fingerprint).substring(0, 32);
+    const key = hashText(_keyPath(path.resolve(projectPath)) + "\n" + fingerprint).substring(0, 32);
 
     return path.join(cacheDir, "tsbuildinfo", key + ".tsbuildinfo");
 }

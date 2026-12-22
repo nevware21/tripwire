@@ -21,8 +21,17 @@ function parse(args: string[], config?: ITripwireConfig): any {
 
 describe("CLI argument parsing", () => {
     describe("help and errors", () => {
-        it("should ask for help when given no arguments", () => {
+        it("should ask for help when given no arguments, and the config file names no test files", () => {
             assert.isTrue(parse([]).help);
+            assert.isTrue(parse([], { timeout: 10, spec: [] } as ITripwireConfig).help);
+        });
+
+        it("should run the config file's test files when given no arguments", () => {
+            const parsed = parse([], { spec: [ "test/**/*.test.ts" ], bail: true } as ITripwireConfig);
+
+            assert.isFalse(!!parsed.help);
+            assert.deepEqual(parsed.patterns, [ "test/**/*.test.ts" ]);
+            assert.isTrue(parsed.bail);
         });
 
         it("should ask for help for each of the help spellings, wherever they appear", () => {
@@ -53,7 +62,8 @@ describe("CLI argument parsing", () => {
                 "--slow": "slow", "-s": "slow", "--retries": "retries", "--grep": "grep", "-g": "grep", "--fgrep": "fgrep",
                 "-f": "fgrep", "--ignore": "ignore", "--coverage-instrumenter": "coverage-instrumenter",
                 "--erased-coverage-mode": "erased-coverage-mode", "--coverage-reporter": "coverage-reporter",
-                "--coverage-src": "coverage-src", "--reporter": "reporter", "--server-root": "server-root", "--target": "target",
+                "--coverage-src": "coverage-src", "--coverage-exclude": "coverage-exclude", "--coverage-dir": "coverage-dir",
+                "--browser-no-activity-timeout": "browser-no-activity-timeout", "--reporter": "reporter", "--server-root": "server-root", "--target": "target",
                 "--env": "env", "--browser-launch": "browser-launch", "--browser-style": "browser-style", "--browser-theme": "browser-theme", "--ux-provider": "ux-provider",
                 "--project": "project", "-p": "project", "--tsProject": "project", "--ts-project": "project",
                 "--type-check-scope": "type-check-scope", "--spec": "spec", "--file": "file", "--require": "require", "-r": "require"
@@ -122,14 +132,14 @@ describe("CLI argument parsing", () => {
     });
 
     describe("boolean flags", () => {
-        it("should default the switches to off", () => {
+        it("should default the switches to off, but for failing the run on a hook", () => {
             const parsed = parse(["spec.ts"]);
 
             assert.isFalse(parsed.bail);
             assert.isFalse(parsed.invert);
             assert.isFalse(parsed.trace);
             assert.isFalse(parsed.coverage);
-            assert.isFalse(parsed.failOnHook);
+            assert.isTrue(parsed.failOnHook);
             assert.isFalse(parsed.watch);
             assert.isFalse(parsed.verbose);
         });
@@ -535,6 +545,50 @@ describe("CLI argument parsing", () => {
             // Deliberately empty rather than pre-seeded: _coverageSrcPatterns owns the default,
             // so a config file setting it is not silently concatenated onto "src/**/*.ts".
             assert.deepEqual(parse(["spec.ts"]).coverageSrc, []);
+        });
+
+        it("should collect comma-separated and repeated --coverage-exclude globs, after a config file's", () => {
+            assert.deepEqual(parse(["spec.ts"]).coverageExclude, []);
+            assert.deepEqual(parse(["spec.ts", "--coverage-exclude", "src/gen/**, src/old/**,", "--coverage-exclude=src/a.ts"]).coverageExclude,
+                ["src/gen/**", "src/old/**", "src/a.ts"]);
+            assert.deepEqual(parse(["spec.ts", "--coverage-exclude", "b/**"], { coverageExclude: ["a/**"] }).coverageExclude, ["a/**", "b/**"]);
+            assert.deepEqual(parse(["spec.ts"], { coverageExclude: "a/**" }).coverageExclude, ["a/**"], "a config file may give a single one");
+        });
+
+        it("should take the coverage folder from the CLI, or else the config file", () => {
+            assert.isUndefined(parse(["spec.ts"]).coverageDir);
+            assert.equal(parse(["spec.ts"], { coverageDir: "../coverage" }).coverageDir, "../coverage");
+            assert.equal(parse(["spec.ts", "--coverage-dir", "out"], { coverageDir: "../coverage" }).coverageDir, "out");
+            assert.equal(parse(["spec.ts", "--coverage-dir=out/esnext"]).coverageDir, "out/esnext");
+        });
+
+        it("should collect Chrome's flags from --browser-arg, after a config file's", () => {
+            assert.deepEqual(parse(["spec.ts"]).browserArgs, []);
+            assert.deepEqual(parse(["spec.ts", "--browser-arg=--lang=de", "--browser-arg", "--js-flags=--expose-gc"], { browserArgs: ["--mute-audio"] }).browserArgs,
+                ["--mute-audio", "--lang=de", "--js-flags=--expose-gc"]);
+            assert.deepEqual(parse(["spec.ts"], { browserArgs: "--mute-audio" }).browserArgs, ["--mute-audio"]);
+            assert.deepEqual(parse(["spec.ts"], { browserArgs: [ undefined, "", "--mute-audio" ] } as any).browserArgs, ["--mute-audio"], "an unset entry, as a JavaScript config can have");
+            assert.deepEqual(parse(["--browser-arg", "--lang=de", "spec.ts"]).patterns, ["spec.ts"]);
+        });
+
+        it("should report a --browser-arg with no flag", () => {
+            [ ["spec.ts", "--browser-arg"], ["spec.ts", "--browser-arg="], ["spec.ts", "--browser-arg", " "] ].forEach((args) => {
+                assert.includes(parse(args).error, "Missing value for --browser-arg (eg. --browser-arg=--lang=de)");
+            });
+        });
+
+        it("should give up on a silent page after 30 seconds, or after what it is told", () => {
+            assert.equal(parse(["spec.ts"]).browserNoActivityTimeout, 30000);
+            assert.equal(parse(["spec.ts"], { browserNoActivityTimeout: 60000 }).browserNoActivityTimeout, 60000);
+            assert.equal(parse(["spec.ts", "--browser-no-activity-timeout", "500"], { browserNoActivityTimeout: 60000 }).browserNoActivityTimeout, 500);
+            assert.equal(parse(["spec.ts", "--browser-no-activity-timeout=0"]).browserNoActivityTimeout, 0, "0 is no limit");
+            assert.equal(parse(["spec.ts"], { browserNoActivityTimeout: 0 }).browserNoActivityTimeout, 0);
+        });
+
+        it("should reject a time for a silent page that is none", () => {
+            assert.includes(parse(["spec.ts", "--browser-no-activity-timeout=soon"]).error, "Invalid value for --browser-no-activity-timeout: soon");
+            assert.includes(parse(["spec.ts", "--browser-no-activity-timeout=-1"]).error, "Invalid value for --browser-no-activity-timeout: -1");
+            assert.includes(parse(["spec.ts"], { browserNoActivityTimeout: "soon" } as any).error, "Invalid browserNoActivityTimeout value in the config file: soon");
         });
 
         it("should append CLI --coverage-src after a config file's coverageSrc", () => {

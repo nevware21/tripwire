@@ -15,7 +15,11 @@ import { createRequire } from "module";
 import { replaceAnsi } from "@nevware21/chromacon";
 import { assert } from "@nevware21/tripwire";
 import { IBrowserWorkerModuleGraph, IGraphBuilders, _runInteractiveBrowserTarget } from "../../../src/execute/browser";
+import { invalidateTypeScriptProgramCache, transpileTypeScriptSource } from "../../../src/compile/tsCompile";
 import { _startBrowserRunnerSession, IBrowserRunnerSession } from "../../../src/execute/browserRunner";
+import { _startInteractiveSession } from "../../../src/execute/execute";
+import { _parseArgs } from "../../../src/cli/parseArgs";
+import { _isUserError } from "../../../src/internal/userError";
 import { IServer } from "../../../src/interfaces/IServer";
 
 interface IResponse {
@@ -329,6 +333,13 @@ describe("execute browserRunner", function () {
                 const worker = await send(session.server, "GET", "/__tripwire__/test-frame?target=worker");
 
                 assert.equal(browser.headers["cross-origin-opener-policy"], "same-origin");
+                // A frame header is checked against every page above the frame: it would block the test frame
+                // whenever the runner's page is itself held in a frame, such as an IDE's browser
+                const pages = [ browser, worker, await send(session.server, "GET", "/__tripwire__/browser"), await send(session.server, "GET", "/__tripwire__/worker") ];
+                pages.forEach((page) => {
+                    assert.isUndefined(page.headers["content-security-policy"], "the runner's page and its frame may be held in a frame");
+                    assert.isUndefined(page.headers["x-frame-options"], "the runner's page and its frame may be held in a frame");
+                });
                 assert.includes(browser.body, "<script src=\"/__tripwire__/bundle-browser.js\" defer></script>");
                 assert.includes(browser.body, "/__tripwire__/runner-client.js");
                 assert.isFalse(worker.body.indexOf("bundle-browser.js") !== -1);
@@ -443,6 +454,98 @@ describe("execute browserRunner", function () {
                 assert.includes(logged, "first");
                 assert.includes(logged, "second");
                 assert.includes(logged, "not json");
+            });
+        });
+
+        describe("the places in the test files", () => {
+            const SOURCE = "interface IOptions {\n    name: string;\n}\n\nexport function fail(options: IOptions): void {\n    throw new Error(options.name);\n}\n";
+
+            // A graph whose one test is compiled without a map, as it is for a Puppeteer run
+            function makeFailingGraph(): IBrowserWorkerModuleGraph {
+                const file = write("test/fail.test.ts", SOURCE);
+                write("tsconfig.json", JSON.stringify({ compilerOptions: { target: "es2018", module: "commonjs", types: [] } }));
+                const moduleId = file.split(path.sep).join("/");
+                const graph = makeGraph();
+                graph.modules[moduleId] = transpileTypeScriptSource(file, SOURCE, scratch);
+                graph.moduleUrls[moduleId] = "/test/fail.test.js";
+
+                return graph;
+            }
+
+            // The frame a browser gives for the throw in what it was served, and the one for the test file
+            async function frames(session: IBrowserRunnerSession, url: string): Promise<{ served: string, original: string }> {
+                await send(session.server, "GET", "/__tripwire__/browser");
+                const lines = (await send(session.server, "GET", url)).body.split("\n");
+                const line = lines.findIndex((text) => text.indexOf("throw new Error") !== -1);
+
+                return {
+                    served: "    at fail (" + session.server.url.replace(/\/$/, "") + url + ":" + (line + 1) + ":" + (lines[line].indexOf("throw") + 1) + ")",
+                    original: "    at fail (" + path.join(scratch, "test/fail.test.ts").split(path.sep).join("/") + ":6:5)"
+                };
+            }
+
+            it("are in what the page logs, and in the failures a run reports, bundled or not", async () => {
+                for (const bundle of [ true, false ]) {
+                    await withSession({ bundle: bundle }, builders(makeFailingGraph()), async (session) => {
+                        const at = await frames(session, bundle ? "/__tripwire__/bundle-browser.js" : "/test/fail.test.js");
+
+                        assert.equal(session.mapText(at.served), at.original);
+
+                        logs = [];
+                        await send(session.server, "POST", "/api/log", JSON.stringify({ entries: [ { level: "info", message: "Error: broke\n" + at.served } ] }));
+                        assert.includes(logs.join("\n"), at.original);
+
+                        const completion = session.nextCompletion();
+                        await send(session.server, "POST", "/api/result", JSON.stringify({ summary: {
+                            hookFailures: [ { message: "hook", stack: "Error: hook\n" + at.served }, { message: "no stack" } ],
+                            uncaughtErrors: [ { message: "late", stack: "Error: late\n" + at.served } ]
+                        } }));
+                        const summary = (await completion).summary;
+                        assert.equal(summary.hookFailures[0].stack, "Error: hook\n" + at.original);
+                        assert.equal(summary.uncaughtErrors[0].stack, "Error: late\n" + at.original);
+
+                        const failed = session.nextCompletion().then(() => "", (e) => e.message);
+                        await send(session.server, "POST", "/api/result", JSON.stringify({ error: "could not load\n" + at.served }));
+                        assert.equal(await failed, "could not load\n" + at.original);
+                    });
+                }
+            });
+
+            it("are not guessed at once the file is no longer what was served", async () => {
+                await withSession({}, builders(makeFailingGraph()), async (session) => {
+                    const at = await frames(session, "/__tripwire__/bundle-browser.js");
+
+                    write("test/fail.test.ts", "export const changed = 1;\n");
+                    invalidateTypeScriptProgramCache();
+
+                    assert.equal(session.mapText(at.served), at.served);
+                });
+            });
+
+            it("are those of the file itself for a module that is served as it was written", async () => {
+                await withSession({}, builders(makeFailingGraph()), async (session) => {
+                    await send(session.server, "GET", "/__tripwire__/browser");
+                    const lines = (await send(session.server, "GET", "/__tripwire__/bundle-browser.js")).body.split("\n");
+                    const line = lines.findIndex((text) => text.indexOf("exports.a = helper") !== -1) + 1;
+
+                    assert.equal(session.mapText(session.server.url.replace(/\/$/, "") + "/__tripwire__/bundle-browser.js:" + line + ":3"),
+                        path.join(scratch, "test/a.test.js").split(path.sep).join("/") + ":2:3");
+                });
+            });
+
+            it("are those a module's own map gives, for one that was served with its map", async () => {
+                await withSession({}, builders(makeGraph()), async (session) => {
+                    await send(session.server, "GET", "/__tripwire__/browser");
+                    const lines = (await send(session.server, "GET", "/__tripwire__/bundle-browser.js")).body.split("\n");
+                    const line = lines.findIndex((text) => text.indexOf("module.exports = 1;") !== -1) + 1;
+
+                    assert.equal(session.mapText(session.server.url.replace(/\/$/, "") + "/__tripwire__/bundle-browser.js:" + line + ":1"),
+                        path.join(scratch, "src/helper.ts").split(path.sep).join("/") + ":1:1");
+                });
+            });
+
+            afterEach(() => {
+                invalidateTypeScriptProgramCache();
             });
         });
 
@@ -637,6 +740,54 @@ describe("execute browserRunner", function () {
 
             assert.equal(failure && failure.message, "the page crashed");
             assert.includes(url, "/__tripwire__/browser");
+        });
+    });
+
+    describe("_startInteractiveSession", () => {
+        // Starts a session of the scratch project from a command line's arguments alone, with none of a
+        // config file's, as a program or a test would
+        function startIn(args: string[], target: string): Promise<IBrowserRunnerSession> {
+            const orgCwd = process.cwd();
+            fs.mkdirSync(path.join(scratch, "node_modules"), { recursive: true });
+            process.chdir(scratch);
+            try {
+                return _startInteractiveSession(Object.assign(_parseArgs(args, {}), { bindAddress: "127.0.0.1" }), target);
+            } finally {
+                process.chdir(orgCwd);
+            }
+        }
+
+        it("serves the runner pages and builds the test files the arguments name", async () => {
+            write("test/a.worker.test.js", "exports.a = 1;\n");
+            write("test/b.worker.test.js", "exports.b = 2;\n");
+            write("other/c.worker.test.js", "exports.c = 3;\n");
+
+            const session = await startIn([ "--target", "worker", "./test/*.worker.test.js" ], "worker");
+            try {
+                assert.deepEqual(session.getWatchFiles("worker"), [], "nothing is built until its page is asked for");
+                assert.equal((await send(session.server, "GET", "/__tripwire__/worker")).status, 200);
+
+                const built = session.getWatchFiles("worker").map((file) => path.basename(file));
+                assert.includeMembers(built, [ "a.worker.test.js", "b.worker.test.js" ]);
+                assert.notIncludeMembers(built, [ "c.worker.test.js" ], "a file the pattern does not match");
+            } finally {
+                await Promise.resolve(session.server.stop());
+                session.dispose();
+            }
+        });
+
+        it("refuses arguments that name no test file, as the CLI does", async () => {
+            write("test/a.test.js", "exports.a = 1;\n");
+
+            let caught: any = null;
+            try {
+                await startIn([ "./spec/*.test.js" ], "browser");
+            } catch (e) {
+                caught = e;
+            }
+
+            assert.isTrue(_isUserError(caught), "a mistake of the command line's, not a crash");
+            assert.equal(caught.message, "No files matched: ./spec/*.test.js");
         });
     });
 });

@@ -26,17 +26,21 @@ let sendTimer: ITimerHandler | null = null;
 // (the whole page, timers included, is destroyed before the debounce ever fires).
 let flushChain: Promise<void> = Promise.resolve();
 
-export function queueLog(level: any, message: any) {
+export function queueLog(level: any, message: any, pageOnly?: boolean) {
     var normalizedLevel = level || "log";
     var normalizedMessage = String(message == null ? "" : message);
     logDomQueue.push({ level: normalizedLevel, message: normalizedMessage });
-    logSendQueue.push({ level: normalizedLevel, message: normalizedMessage });
-
     if (!logFlushScheduled) {
         logFlushScheduled = true;
         requestAnimationFrame(flushLogDomQueue);
     }
 
+    // Drawn in the page's log panel only, not sent to the CLI's console
+    if (pageOnly) {
+        return;
+    }
+
+    logSendQueue.push({ level: normalizedLevel, message: normalizedMessage });
     if (!sendFlushScheduled) {
         sendFlushScheduled = true;
         sendTimer = scheduleTimeoutWith(runnerTimers, function() {
@@ -101,11 +105,21 @@ function _drainLogSendQueue(): Promise<void> {
     }
 
     var entries = logSendQueue.splice(0, logSendQueue.length);
-    return fetch(resolveUrl("/api/log"), {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ entries: entries })
-    }).catch(function() {}).then(function() {
+    var request: Promise<any>;
+    try {
+        request = fetch(resolveUrl("/api/log"), {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ entries: entries })
+        });
+    } catch (e) {
+        // A request that cannot even be made drops these entries, as a failed one does. Thrown from
+        // here it rejected the flush chain, which then skipped every later drain: nothing logged
+        // after it was ever sent, and the send stayed marked as scheduled, so none was again
+        request = Promise.resolve();
+    }
+
+    return request.catch(function() {}).then(function() {
         // Only pick up entries queued *during* this request (and keep draining) once it
         // has actually settled, rather than resetting the "scheduled" flag up front --
         // otherwise a burst of logs arriving faster than the server can drain them spawns

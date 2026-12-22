@@ -10,6 +10,7 @@ one failing, one `it.skip`ped, in two suites with one nested.
 - [Choosing a reporter](#choosing-a-reporter)
 - [Colours](#colours)
 - [Selecting reporters](#selecting-reporters)
+- [Titles and totals](#titles-and-totals)
 - [Human-readable](#human-readable) — [`spec`](#spec), [`list`](#list), [`min`](#min), [`dot`](#dot)
 - [Progress animations](#progress-animations) — [`progress`](#progress), [`landing`](#landing), [`nyan`](#nyan)
 - [Machine-readable](#machine-readable) — [`tap`](#tap), [`xunit`](#xunit), [`json`](#json), [`json-stream`](#json-stream)
@@ -105,6 +106,19 @@ notification manager fans each event out to as many listeners as are registered,
 human-readable console reporter and a CI-consumable xunit file can both observe one run. The same
 flag also takes a module path or package name for a reporter of your own — see
 [Custom reporters](#custom-reporters).
+
+## Titles and totals
+
+**A test's full title** is its suites' titles and its own, joined by spaces, from the outermost
+`describe` in: `math addition adds two numbers`. The runner's own root suite, which holds every
+top-level `describe`, is never part of it. It is what `list`, `tap`, `json` and `json-stream` print
+(`xunit` puts the suites' part in `classname`), and it is the title `--grep` and `--fgrep` match on
+every target, so a title copied out of a reporter's output selects the test it came from.
+
+**The summary line** counts `skipped` and `pending` apart, as the CLI's own `Run summary:` line
+printed beneath it does. A skipped test is one the run did not run — an `it.skip`, or a test a hook,
+a listener or `--bail` left unrun — and a pending one has no body (`it("title")`). `json` is the
+exception: it keeps Mocha's one `pending` field for both (see [`json`](#json)).
 
 ---
 
@@ -206,7 +220,7 @@ ok 1 - math division by zero # SKIP
 ok 2 - math addition adds two numbers
 not ok 3 - math addition handles negatives
   ---
-  message: "expected -2 to equal -3"
+  message: "expected -2 to equal -3 ::: running \"equal()\" with (-2) and props: {\"showDiff\":true,\"$exec\":\"equalsFunc\",\"expected\":-3}"
   ...
 ok 4 - strings concatenates
 # tests 4
@@ -230,7 +244,7 @@ understand. Suite paths become `classname`, so the CI test tab groups them.
   </testcase>
   <testcase classname="math addition" name="adds two numbers" time="0.002"/>
   <testcase classname="math addition" name="handles negatives" time="0.006">
-    <failure message="expected -2 to equal -3"><![CDATA[AssertionFailure: expected -2 to equal -3
+    <failure message="expected -2 to equal -3 ::: running &quot;equal()&quot; with (-2) and props: {&quot;showDiff&quot;:true,&quot;$exec&quot;:&quot;equalsFunc&quot;,&quot;expected&quot;:-3}"><![CDATA[AssertionFailure: expected -2 to equal -3
     at Object.<anonymous> (test/demo.test.ts:7:81)]]></failure>
   </testcase>
   <testcase classname="strings" name="concatenates" time="0.000"/>
@@ -261,7 +275,10 @@ A single object emitted once the run completes, with `stats` plus the full test 
       "fullTitle": "math addition handles negatives",
       "status": "failed",
       "duration": 4,
-      "err": { "message": "expected -2 to equal -3", "stack": "AssertionFailure: ..." }
+      "err": {
+        "message": "expected -2 to equal -3 ::: running \"equal()\" with (-2) and props: {\"showDiff\":true,\"$exec\":\"equalsFunc\",\"expected\":-3}",
+        "stack": "AssertionFailure: expected -2 to equal -3\n    at ..."
+      }
     },
     { "title": "concatenates", "fullTitle": "strings concatenates", "status": "passed", "duration": 0 }
   ]
@@ -280,7 +297,7 @@ rather than at the end.
 ["start",{"total":4}]
 ["pass",{"title":"division by zero","fullTitle":"math division by zero","status":"skipped","duration":0}]
 ["pass",{"title":"adds two numbers","fullTitle":"math addition adds two numbers","status":"passed","duration":3}]
-["fail",{"title":"handles negatives","fullTitle":"math addition handles negatives","status":"failed","duration":4,"err":"expected -2 to equal -3"}]
+["fail",{"title":"handles negatives","fullTitle":"math addition handles negatives","status":"failed","duration":4,"err":"expected -2 to equal -3 ::: running \"equal()\" with (-2) and props: {\"showDiff\":true,\"$exec\":\"equalsFunc\",\"expected\":-3}"}]
 ["pass",{"title":"concatenates","fullTitle":"strings concatenates","status":"passed","duration":0}]
 ["end",{"tests":4,"passes":2,"failures":1,"pending":1,"duration":10}]
 ```
@@ -535,7 +552,9 @@ package. `module:` is the explicit escape hatch for genuinely wanting a bare pac
 Custom reporter modules apply to `--target node`. The browser and worker targets build their
 reporters **inside** the page/worker from the names in the run payload, where a node module cannot
 be loaded — selecting one there fails the run with a message saying so, instead of quietly falling
-back to `spec`. Use a built-in name for those targets.
+back to `spec`. Use a built-in name for those targets. The names a page is given are the ones the
+CLI has already checked; should one it does not know ever reach it, from a run payload the CLI did
+not write, it uses `spec` and prints a warning naming the reporter it was asked for.
 
 ### Programmatically
 

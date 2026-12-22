@@ -13,6 +13,7 @@ import {
     formatDuration, formatStatusSymbol, formatSummary, indent
 } from "./formatters";
 import { IReporterConsole } from "./_reporterRecord";
+import { _printFailureLines } from "./_printFailureDetails";
 
 /**
  * Options for creating a console reporter.
@@ -289,18 +290,7 @@ export function createConsoleReporter(options?: IConsoleReporterOptions): IConso
                     for (var i = 0; i < _failures.length; i++) {
                         var failure = _failures[i];
                         _console.error("  " + red((i + 1) + ") " + failure.title));
-                        if (failure.error) {
-                            var errMsg = failure.error.message || String(failure.error);
-                            var stack = failure.error.stack;
-                            _console.error("     " + gray(errMsg));
-                            if (stack) {
-                                // Print abbreviated stack (skip the first line which duplicates message)
-                                var lines = stack.split("\n");
-                                for (var j = 1; j < lines.length && j <= 5; j++) {
-                                    _console.error("     " + gray(lines[j]));
-                                }
-                            }
-                        }
+                        _printFailureLines(_console, failure.error);
                         _console.log("");
                     }
                 }

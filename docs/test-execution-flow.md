@@ -498,6 +498,27 @@ overwrite the timeout already recorded against the test.
 
 ---
 
+## Test Statuses
+
+Each test a run counts ends with one `TestStatus`, on its result (`runner.getTestResult(test)`) and
+on the `Test` end event a listener is handed:
+
+| Status | The test |
+|---|---|
+| `passed` | Ran, and neither its body nor one of its hooks failed. |
+| `failed` | Ran and failed: an assertion, a throw or a timeout, or a `beforeEach` or `afterEach` hook failed for it (see below). |
+| `skipped` | Did not run: `it.skip` or `describe.skip`, `this.skip()`, a hook or a listener that skipped it, a suite whose `beforeAll` failed, or a run aborted before it was reached. |
+| `pending` | Has no body: `it("title")`. |
+| `aborted` | Is the test the run was aborted at: a listener returned `eListenerAction.Abort` from its start or end event, as `--bail` does at the first failure, or it threw an `AbortError`. |
+
+Only the test the abort happened at is `aborted`, and it is counted as a failure. The tests the run
+never reached are `skipped`, with the abort's `reason` on their results, so a run bailed at its
+first failure reports one failure rather than one for every test it left.
+
+An aborted test's result keeps the error it failed with, so the test `--bail` stopped at still says
+why it failed, and its `reason` says why the run stopped. A test that had not failed when a listener
+aborted at its end, one that passed or was skipped, gets an `AbortError` carrying that `reason`.
+
 ## Hook Failure Handling
 
 A hook that throws or times out is handled differently depending on its lifecycle group, because
@@ -520,10 +541,11 @@ unaffected, so the run carries on and the failure is reported on the summary. Ev
 counted is still reported, whether it ran or not, so a reporter's totals always match the events it
 was handed.
 
-Two things change that, both deliberately opt-in and independent of each other:
+Two things are separate from that, and from each other:
 
-- [`--fail-on-hook`](test-runner.md#hook-failures) makes hook failures fail the **run** (reported in
-  full, non-zero exit). It does not stop the run early -- every suite still executes.
+- The CLI fails the **run** on a hook failure (reported in full, non-zero exit), unless
+  [`--no-fail-on-hook`](test-runner.md#hook-failures) is given. It does not stop the run early -- every
+  suite still executes.
 - A **listener** that returns `eListenerAction.Abort` from a `Hook` event stops the run there. The
   suites left behind are still reported, as un-run. (`--bail` is *not* one of these: it reacts to
   failing tests only, and ignores hooks entirely.)
@@ -550,6 +572,32 @@ hook), the `suite` path, the owning `test` for the per-test groups, `timedOut`, 
 targets can return them to the CLI over `postMessage`. The property is **omitted entirely** when
 no hook failed.
 
+### Errors nothing catches
+
+An error that a timer's callback or an event's listener throws reaches neither the test nor the runner:
+only the host that called it, Node or the browser, is told. A host hands such an error to
+`runner.uncaughtError(error)`, which fails the test or the hook that is running with it and returns
+`true`. With none running it returns `false`, and records the error on the summary as an
+`IUncaughtError`:
+
+```typescript
+const runner = createTestRunner(getRootSuite());
+process.on("uncaughtException", (error) => {
+    runner.uncaughtError(error);
+});
+
+await runner.run();
+
+for (const uncaught of runner.getResults().uncaughtErrors || []) {
+    // eg. "Database > closes: read after close"
+    console.log(`${uncaught.after || "before the tests"}: ${uncaught.message}`);
+}
+```
+
+`after` is the test or hook that had run last, which is often the one that left the timer or the
+listener behind. The CLI does this on every target, and fails the run on each: see
+[Errors nothing catches](test-runner.md#errors-nothing-catches).
+
 ### `run()` resolves, it does not reject
 
 A failing `beforeAll`/`afterAll` is fully described on the summary by the time the run ends, so
@@ -557,9 +605,9 @@ A failing `beforeAll`/`afterAll` is fully described on the summary by the time t
 not even for the suites that ran perfectly well. Only a genuine runner fault (an error with no
 recorded hook failure behind it) rejects.
 
-This means a failing hook does not, by itself, make a run "fail" -- what to do about one is the
-caller's decision. The CLI's `--fail-on-hook` is that decision for command-line runs: it reports
-each failing hook and exits non-zero even when every test passed. See
+This means a failing hook does not, by itself, make `run()` fail -- what to do about one is the
+caller's decision. The CLI's `--fail-on-hook`, which is on by default, is that decision for command-line
+runs: it reports each failing hook and exits non-zero even when every test passed. See
 [Test Runner, CLI & Configuration](test-runner.md#hook-failures).
 
 ---

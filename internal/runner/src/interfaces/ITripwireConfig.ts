@@ -25,7 +25,7 @@ import { IBrowserUiTheme } from "../ux/types/BrowserUiTheme";
  *   tripwire.config.json
  *   tripwire.config.js  / tripwire.config.cjs
  *
- * JSON files may use JSONC-style line comments (`// ...`).
+ * JSON files may have comments (`// ...` and `/* ... *\/`), before the opening brace too.
  * JS/CJS files must export the config object as `module.exports`.
  */
 export interface ITripwireConfig {
@@ -58,6 +58,8 @@ export interface ITripwireConfig {
      * A config file nearer the project replaces only the parts it names, and so does
      * `--browser-theme` over them all. A choice made in the page's own Appearance panel is kept for
      * the project and takes precedence while the run's value for that part stays the same.
+     *
+     * @since 0.2.0
      */
     browserTheme?: string | string[] | IBrowserUiTheme;
 
@@ -252,7 +254,8 @@ export interface ITripwireConfig {
 
     /**
      * Fail the whole run when a lifecycle hook (`before`/`beforeEach`/`afterEach`/`after`) fails
-     * or times out, even if every test itself passed. Equivalent to `--fail-on-hook`.
+     * or times out, even if every test itself passed, as Mocha and Karma do (CLI: `--fail-on-hook` /
+     * `--no-fail-on-hook`; default: `true`). Set to `false`, the run only warns of it.
      */
     failOnHook?: boolean;
 
@@ -312,6 +315,58 @@ export interface ITripwireConfig {
      * the run in `nyc` externally, which has its own `include`/`exclude` in `.nycrc`.
      */
     coverageSrc?: string[];
+
+    /**
+     * Glob pattern(s) of source files the browser/worker coverage leaves out, relative to the project:
+     * they are neither instrumented, nor loaded for their coverage alone, nor reported (CLI:
+     * `--coverage-exclude`, which adds to the list). This is what Karma's `coverageOptions.exclude`
+     * does: `ignore` is about which *test files* run. Test files, `src/index.ts`, `src/polyfills.ts`
+     * and `node_modules` are always left out. One pattern may be given as a string.
+     *
+     * The node target's coverage is `nyc`'s, which has its own `exclude` in `.nycrc`.
+     *
+     * @since 0.2.0
+     */
+    coverageExclude?: string | string[];
+
+    /**
+     * The folder the browser/worker coverage is written under (CLI: `--coverage-dir`; default:
+     * `"coverage"`), relative to where the run was started. Each target has a folder of its own in it:
+     * `<coverageDir>/browser/coverage-final.json`, and the files of the `coverageReporters` in
+     * `<coverageDir>/browser/report`.
+     *
+     * Set it when a package's coverage belongs in a folder above it, where `merge-coverage` looks for it
+     * (`"../coverage"`), or to keep what two runs of the same target cover apart
+     * (`--coverage-dir coverage/esnext`).
+     *
+     * The node target's coverage is written by `nyc`, to its own `report-dir`.
+     *
+     * @since 0.2.0
+     */
+    coverageDir?: string;
+
+    /**
+     * Flags to start Chrome with for a Puppeteer run, after the runner's own (CLI: `--browser-arg`, which
+     * adds to the list): `["--lang=de", "--js-flags=--expose-gc"]`. One flag may be given as a string.
+     * Chrome reads the last of two values for the same flag. The `open` and `manual` launches use a
+     * browser that is already running, or that the system starts, and ignore it.
+     *
+     * @since 0.2.0
+     */
+    browserArgs?: string | string[];
+
+    /**
+     * How long, in milliseconds, the page of a Puppeteer run may go without a sign of life before the run
+     * is given up on and fails (CLI: `--browser-no-activity-timeout`; default: `30000`, as Karma's
+     * setting of the same name; `0` waits for ever). A page that is only waiting, as for a slow test, still
+     * gives them, however long it waits. One whose code never returns, as an endless loop does, stops
+     * giving them, and no test timeout can end it.
+     *
+     * Raise it when a single synchronous test takes longer than this.
+     *
+     * @since 0.2.0
+     */
+    browserNoActivityTimeout?: number;
 
     /**
      * `nyc` reporter(s) to use for the coverage summary tripwire itself prints/writes -- for

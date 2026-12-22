@@ -7,8 +7,8 @@
  */
 
 import {
-    arrForEach, arrSlice, dumpObj, fnApply, isArray, isFunction, isNumber, isString,
-    objDefine, objKeys, strEndsWith, strIndexOf, strLeft, strStartsWith
+    arrForEach, arrMap, arrSlice, dumpObj, fnApply, isArray, isFunction, isString,
+    objDefine, objKeys, strEndsWith, strIndexOf, strLeft, strSplit, strStartsWith, strSubstring
 } from "@nevware21/ts-utils";
 import { IScopeFn } from "../interface/IScopeFuncs";
 import { doAwait, IPromise } from "@nevware21/ts-async";
@@ -22,7 +22,6 @@ import { IScopeContext } from "../interface/IScopeContext";
 
 interface IStepArgs {
     named?: string;
-    value?: any;
     idx?: number;
 }
 
@@ -43,36 +42,32 @@ function _throwInvalidExpr(isValid: boolean, expr: string | string[], internalEr
 
 function _parseStepArg(arg: string, internalErrorSackStart: Function) {
 
+    let named = arg;
     if (strStartsWith(arg, "{") && strEndsWith(arg, "}")) {
-        let value = arg.substring(1, arg.length - 1);
-        _throwInvalidExpr(strIndexOf(value, "{") == -1, arg, internalErrorSackStart);
-        _throwInvalidExpr(strIndexOf(value, "}") == -1, arg, internalErrorSackStart);
+        named = strSubstring(arg, 1, arg.length - 1);
+        _throwInvalidExpr(!!named, arg, internalErrorSackStart);
+        _throwInvalidExpr(strIndexOf(named, "{") == -1, arg, internalErrorSackStart);
+        _throwInvalidExpr(strIndexOf(named, "}") == -1, arg, internalErrorSackStart);
 
-        // `{0}`, `{1}`... are positional arguments; anything else in braces is a literal string.
-        // `parseInt("expected")` is NaN, which ts-utils `isNumber` accepts, so NaN has to be
-        // excluded explicitly or a literal would be stored as an index that resolves to nothing.
-        let idx =  parseInt(value);
-        if (isNumber(idx) && !isNaN(idx)) {
+        // `{0}`, `{1}`... are positional arguments. Any other name in braces is looked up in the scope
+        // context, as a bare one is: `{expected}` and `expected` are the same argument
+        if (/^\d+$/.test(named)) {
             return {
-                idx
-            };
-        } else {
-            return {
-                value
+                idx: parseInt(named, 10)
             };
         }
     }
 
-    _throwInvalidExpr(strIndexOf(arg, " ") == -1, arg, internalErrorSackStart);
+    _throwInvalidExpr(strIndexOf(named, " ") == -1, arg, internalErrorSackStart);
     return {
-        named: arg
+        named: named
     };
 }
 
 function _parseStep(expr: string, fullExpr: string | string[], internalErrorStackStart: Function): IStepDef {
     let name = expr;
     let args: IStepArgs[];
-    let parts = expr.split("(");
+    let parts = strSplit(expr, "(");
 
     _throwInvalidExpr(parts.length <= 2, fullExpr, internalErrorStackStart);
     if (parts.length == 2) {
@@ -85,7 +80,7 @@ function _parseStep(expr: string, fullExpr: string | string[], internalErrorStac
 
         // Extract any arguments
         args = [];
-        arrForEach(theArgs.split(","), (arg) => {
+        arrForEach(strSplit(theArgs, ","), (arg) => {
             args.push(_parseStepArg(arg, internalErrorStackStart));
         });
     }
@@ -136,14 +131,15 @@ function _runExpr(theAssert: any, scope: IAssertScope, steps: IStepDef[], scopeF
                     // `!== undefined` rather than a truthiness test: `{0}` is index zero.
                     args.push(theArgs[arg.idx]);
                 } else {
-                    args.push(arg.value);
+                    // The empty argument of a call written `fn()`
+                    args.push(undefined);
                 }
             });
         }
 
         if (!(step.name in scope.that)) {
             throw new AssertionError(
-                "" + idx + " Invalid step: " + step.name + " for [" + steps.map((s: any) => s.name).join("->") + "] available steps: [" + objKeys(scope.that).join(";") + "] - " + _formatValue(scope.context.opts, scope.that),
+                "" + idx + " Invalid step: " + step.name + " for [" + arrMap(steps, (s: any) => s.name).join("->") + "] available steps: [" + objKeys(scope.that).join(";") + "] - " + _formatValue(scope.context.opts, scope.that),
                 {
                     expected: step.name,
                     actual: objKeys(scope.that).join(";")
@@ -228,7 +224,7 @@ export function createExprAdapter(theExpr: string | string[], scopeFn?: IScopeFn
 
     if (theExpr) {
         steps = [];
-        arrForEach(isString(theExpr) ? theExpr.split(".") : theExpr, (step: string) => {
+        arrForEach(isString(theExpr) ? strSplit(theExpr, ".") : theExpr, (step: string) => {
             steps.push(_parseStep(step, theExpr, createExprAdapter));
         });
     }

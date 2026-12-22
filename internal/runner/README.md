@@ -26,8 +26,8 @@ for anything about *using* the runner; this README is about the package that imp
   running against the `node`/`browser`/`worker` targets; file discovery and glob handling;
   TypeScript project selection and type-checking; coverage; and
   [hook failures](https://nevware21.github.io/tripwire/test-runner.html#hook-failures)
-  (`--fail-on-hook`) — a `before`/`after` failure belongs to no test, so without that flag it never
-  reaches the pass/fail counts.
+  (`--no-fail-on-hook`) — a `before`/`after` failure belongs to no test and never reaches the pass/fail
+  counts, so it fails the run unless that flag is given.
 
 - **[Test Reporters](https://nevware21.github.io/tripwire/reporters.html)** — all fourteen built-in
   reporters (`spec`, `list`, `min`, `dot`, `progress`, `landing`, `nyan`, `tap`, `xunit`, `json`,

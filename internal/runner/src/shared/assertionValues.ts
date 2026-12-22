@@ -7,7 +7,7 @@
  */
 
 import {
-    asString, getInst, getKnownSymbol, hasSymbol, isArray, objGetOwnPropertyDescriptor, objGetPrototypeOf, objHasOwnProperty, objIs, objToString, strSlice, WellKnownSymbols
+    asString, getInst, getKnownSymbol, hasSymbol, isArray, objDefineProp, objGetOwnPropertyDescriptor, objGetPrototypeOf, objHasOwnProperty, objIs, objToString, strSlice, WellKnownSymbols
 } from "@nevware21/ts-utils";
 
 /**
@@ -17,6 +17,12 @@ import {
 export interface IAssertionValues {
     expected?: string;
     actual?: string;
+
+    /**
+     * What the failed assertion was doing, from its error's `props` (see {@link getAssertionDetail}), for
+     * the page's Details.
+     */
+    detail?: string;
 }
 
 // Long enough for a typical object, short enough that one huge value cannot swamp the page
@@ -411,8 +417,112 @@ export function getAssertionValues(error: any): IAssertionValues | null {
 }
 
 /**
- * Adds the values a failed assertion's `error` carries (see {@link getAssertionValues}) to the assert
- * event the test frame or worker sends the page, and returns the event.
+ * One step of an operation's path, from its property descriptor: a string as it is, anything else as the
+ * values are written (so a getter reads [Getter] rather than running), and either no longer than a value.
+ */
+function _pathStep(desc: PropertyDescriptor | undefined): string {
+    if (desc && "value" in desc && typeof desc.value === "string") {
+        return _limit(desc.value);
+    }
+
+    return _limit(_formatProp(desc, 0, []));
+}
+
+/**
+ * The operation an assertion error's `props` name, as the path of the chain that ran it: `to->have->lengthOf()`
+ * from `opPath: ["to", "have"]` (or `["to", "have", "lengthOf()"]`) and `operation: "lengthOf()"`. A path
+ * longer than a value could be ends in "..." before the operation.
+ */
+function _operationPath(operation: string, opPath: any): string {
+    if (!isArray(opPath)) {
+        return operation || (opPath !== undefined ? formatAssertionValue(opPath) : "");
+    }
+
+    var parts: string[] = [];
+    var length = 0;
+    var count = opPath.length;
+    for (var idx = 0; idx < count; idx++) {
+        if (length > _MAX_VALUE_LENGTH) {
+            parts.push("...");
+            break;
+        }
+
+        var part = _pathStep(_ownProp(opPath, String(idx)));
+        length += part.length + 2;
+        parts.push(part);
+    }
+
+    if (operation && parts[parts.length - 1] !== operation) {
+        parts.push(operation);
+    }
+
+    return parts.join("->");
+}
+
+/**
+ * What a failed assertion was doing, from the `props` its error carries: the operation's path, the actual
+ * value and the rest of its props, as `running "to->have->lengthOf()" with ([1,2]) and props: {...}` -- or
+ * `""` for an error that carries none, as with one the code under test threw. Everything is read from its
+ * property descriptors (core's are plain data properties) and written as the values are, so nothing of the
+ * test's own runs -- a getter on an error of its own reads [Getter] -- and no part is longer than a value.
+ * An assertion failure's message ends with this too (` ::: running ...`), with its values at their full
+ * length: this is the copy the page folds under Details, kept to a length that cannot swamp it.
+ */
+export function getAssertionDetail(error: any): string {
+    try {
+        var props = error && typeof error === "object" ? _dataProp(error, "props") : null;
+        if (!props || typeof props !== "object") {
+            return "";
+        }
+
+        var opDesc = _ownProp(props, "operation");
+        var operation = opDesc && "value" in opDesc && opDesc.value ? _pathStep(opDesc) : "";
+        var opPath = _dataProp(props, "opPath");
+        var hasOp = !!operation || isArray(opPath);
+
+        // The rest of the props as copies of their descriptors, so an accessor is written as [Getter], and a
+        // key such as "__proto__" stays a key rather than setting the copy's prototype
+        var rest: any = {};
+        var hasRest = false;
+        var keys = _ownKeys(props).keys;
+        for (var idx = 0; idx < keys.length; idx++) {
+            var key = keys[idx];
+            if (!hasOp || (key !== "operation" && key !== "opPath" && key !== "actual")) {
+                var desc = _ownProp(props, key);
+                if (desc) {
+                    desc.enumerable = true;
+                    desc.configurable = true;
+                    objDefineProp(rest, key, desc);
+                    hasRest = true;
+                }
+            }
+        }
+
+        if (!hasOp) {
+            return hasRest ? formatAssertionValue(rest) : "";
+        }
+
+        var detail = "running \"" + _operationPath(operation, opPath) + "\"";
+        var actualDesc = _ownProp(props, "actual");
+        if (actualDesc) {
+            detail += " with (" + _limit(_formatProp(actualDesc, 0, [])) + ")";
+        }
+
+        if (hasRest) {
+            detail += " and props: " + formatAssertionValue(rest);
+        }
+
+        return detail;
+    } catch (e) {
+        // An error object of the test's own whose props cannot be read: there is still its message
+        return "";
+    }
+}
+
+/**
+ * Adds the values a failed assertion's `error` carries (see {@link getAssertionValues}), and what it was
+ * doing (see {@link getAssertionDetail}), to the assert event the test frame or worker sends the page, and
+ * returns the event.
  */
 export function addAssertionValues<T>(event: T, error: any): T & IAssertionValues {
     var target: any = event;
@@ -423,6 +533,11 @@ export function addAssertionValues<T>(event: T, error: any): T & IAssertionValue
 
     if (values && values.actual !== undefined) {
         target.actual = values.actual;
+    }
+
+    var detail = getAssertionDetail(error);
+    if (detail) {
+        target.detail = detail;
     }
 
     return target;

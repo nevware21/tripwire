@@ -11,9 +11,11 @@ import { IConfigHost, ITestContext } from "../..";
 import { ITestCase } from "../../interfaces/suite/ITestCase";
 import { ITestSuite } from "../../suite/interfaces/ITestSuite";
 import { ITestFilter } from "../../suite/interfaces/ITestFilter";
+import { IHookDefinition } from "../../suite/interfaces/IHookDefinition";
 import { ISuiteResult } from "./ISuiteResult";
 import { ITestResult } from "./ITestResult";
 import { IHookFailure } from "./IHookFailure";
+import { IUncaughtError } from "./IUncaughtError";
 
 /**
  * Context defining which test suites and/or test cases to run
@@ -77,6 +79,13 @@ export interface ITestRunContext {
     hookErrors?: Error[];
 
     /**
+     * Every error that nothing caught while no test or hook was running, surfaced on the run summary. Those
+     * reported before the run starts, as the test files load, are part of it: the list is only reset by a
+     * run() after one that has ended.
+     */
+    uncaughtErrors?: IUncaughtError[];
+
+    /**
      * Retrieves the current result for a given suite, if none currently exists a new result will be created.
      * @param suite
      */
@@ -104,4 +113,20 @@ export interface _ITestRunContext extends ITestRunContext {
      * @internal
      */
     _hookChains?: { [suiteId: string]: any };
+
+    /**
+     * The test body or hook that is running, or that ran last. Not part of the public contract.
+     * @internal
+     */
+    _active?: {
+        suite: ITestSuite;
+        test?: ITestCase;
+        hook?: IHookDefinition;
+
+        /**
+         * Fails it with the error, when it is still running.
+         * @returns false when it had already ended.
+         */
+        fail: (error: any) => boolean;
+    };
 }

@@ -29,10 +29,15 @@ const _USER_ERROR_FLAG = "__tripwireUserError";
 
 /**
  * Property name holding the optional follow-up lines printed under a user error's message --
- * the "and here is what to do about it" half (`npm install --save-dev typescript`, "check the
+ * the "and here is what to do about it" half (`npm install --save-dev typescript@6`, "check the
  * glob is quoted", ...).
  */
 const _USER_ERROR_HINTS = "__tripwireUserErrorHints";
+
+/**
+ * Property name holding the files a change to which may put the error right.
+ */
+const _USER_ERROR_FILES = "__tripwireUserErrorFiles";
 
 /**
  * An `Error` the CLI raised on purpose, carrying a message written to be read by the person who
@@ -48,6 +53,12 @@ export interface IUserError extends Error {
      * Optional follow-up lines printed beneath the message, one per line.
      */
     __tripwireUserErrorHints?: string[];
+
+    /**
+     * The files that may put it right when they change, for a `--watch` run to wait on. There are none
+     * when the mistake is in how the CLI was run, such as a pattern that matches nothing.
+     */
+    __tripwireUserErrorFiles?: string[];
 }
 
 /**
@@ -56,14 +67,19 @@ export interface IUserError extends Error {
  * being rebuilt.
  * @param error - The error to mark.
  * @param hints - Optional actionable follow-up lines.
+ * @param files - The files that may put it right when they change, if it comes of what is in them.
  * @returns The same error instance, marked.
  * @internal
  */
-export function _markUserError<T extends Error>(error: T, hints?: string[]): T {
+export function _markUserError<T extends Error>(error: T, hints?: string[], files?: string[]): T {
     const target = error as T & IUserError;
     target[_USER_ERROR_FLAG] = true;
     if (hints && hints.length) {
         target[_USER_ERROR_HINTS] = hints;
+    }
+
+    if (files && files.length) {
+        target[_USER_ERROR_FILES] = files;
     }
 
     return error;
@@ -73,11 +89,12 @@ export function _markUserError<T extends Error>(error: T, hints?: string[]): T {
  * Creates an `Error` marked as user-facing.
  * @param message - What went wrong, in the user's terms.
  * @param hints - Optional actionable follow-up lines (an install command, a flag to try).
+ * @param files - The files that may put it right when they change, if it comes of what is in them.
  * @returns The marked error, ready to throw.
  * @internal
  */
-export function _userError(message: string, hints?: string[]): IUserError {
-    return _markUserError(new Error(message), hints);
+export function _userError(message: string, hints?: string[], files?: string[]): IUserError {
+    return _markUserError(new Error(message), hints, files);
 }
 
 /**
@@ -98,4 +115,15 @@ export function _userErrorHints(error: any): string[] {
     const hints = error && error[_USER_ERROR_HINTS];
 
     return (hints && hints.length) ? hints : [];
+}
+
+/**
+ * The files a change to which may put a user error right, or an empty array.
+ * @param error - The caught value, which may be anything a `throw` produced.
+ * @internal
+ */
+export function _userErrorFiles(error: any): string[] {
+    const files = error && error[_USER_ERROR_FILES];
+
+    return (files && files.length) ? files : [];
 }

@@ -6,7 +6,8 @@
  * Licensed under the MIT license.
  */
 
-import { isFunction } from "@nevware21/ts-utils";
+import { isFunction, isPromiseLike, scheduleTimeout } from "@nevware21/ts-utils";
+import { createPromise, IPromise } from "@nevware21/ts-async";
 import { assert } from "../../../src/assert/assertClass";
 import { expect } from "../../../src/assert/expect";
 import { addAssertInstFuncDefs, addAssertInstFunc, addAssertInstProperty } from "../../../src/assert/assertInst";
@@ -147,6 +148,38 @@ describe("assertInst.ts", () => {
             // Test the functions (which will return a different "value" for the instance)
             (expect("Hello").not as IExtendedAssertInst<ISingleFunc>).singleFunc().is.false();
             (expect("Darkness") as IExtendedAssertInst<ISingleFunc>).singleFunc().is.true();
+        });
+
+        it("should hand back a promise the function returns, so the assertion can be awaited", () => {
+            interface IAsyncFunc {
+                eventuallyPositive: () => IPromise<number>;
+            }
+
+            addAssertInstFunc("eventuallyPositive", function (this: IAssertScope): any {
+                const value = this.context.value;
+                return createPromise<number>((resolve, reject) => {
+                    scheduleTimeout(() => {
+                        if (value > 0) {
+                            resolve(value);
+                        } else {
+                            reject(new Error("not positive"));
+                        }
+                    }, 1);
+                });
+            });
+
+            const passing = (expect(5) as IExtendedAssertInst<IAsyncFunc>).eventuallyPositive();
+            assert.isTrue(isPromiseLike(passing), "the promise itself, with the then its prototype gives it");
+
+            return passing.then((value) => {
+                assert.equal(value, 5);
+
+                return (expect(-1) as IExtendedAssertInst<IAsyncFunc>).eventuallyPositive().then(() => {
+                    assert.fail("should have rejected");
+                }, (e: any) => {
+                    assert.equal(e.message, "not positive");
+                });
+            });
         });
 
 

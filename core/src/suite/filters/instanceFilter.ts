@@ -6,6 +6,7 @@
  * Licensed under the MIT license.
  */
 
+import { arrIndexOf, arrSome } from "@nevware21/ts-utils";
 import { ITestCase } from "../../interfaces/suite/ITestCase";
 import { ITestFilter } from "../interfaces/ITestFilter";
 import { ITestSuite } from "../interfaces/ITestSuite";
@@ -21,22 +22,12 @@ import { ITestSuite } from "../interfaces/ITestSuite";
 export function createSuiteInstanceFilter(suites: ITestSuite[]): ITestFilter {
     // Helper to check if a suite instance is in the list
     function suiteMatches(suite: ITestSuite): boolean {
-        for (let i = 0; i < suites.length; i++) {
-            if (suites[i] === suite) {
-                return true;
-            }
-        }
-        return false;
+        return arrIndexOf(suites, suite) !== -1;
     }
 
     // Helper to check if suite has any matching descendant suites
     function hasMatchingDescendant(suite: ITestSuite): boolean {
-        for (let i = 0; i < suite.suites.length; i++) {
-            if (suiteMatches(suite.suites[i]) || hasMatchingDescendant(suite.suites[i])) {
-                return true;
-            }
-        }
-        return false;
+        return arrSome(suite.suites, (child) => suiteMatches(child) || hasMatchingDescendant(child));
     }
 
     return {
@@ -77,29 +68,12 @@ export function createSuiteInstanceFilter(suites: ITestSuite[]): ITestFilter {
 export function createTestInstanceFilter(tests: ITestCase[]): ITestFilter {
     // Helper to check if a test instance is in the list
     function testMatches(test: ITestCase): boolean {
-        for (let i = 0; i < tests.length; i++) {
-            if (tests[i] === test) {
-                return true;
-            }
-        }
-        return false;
+        return arrIndexOf(tests, test) !== -1;
     }
 
     // Helper to check if suite has any matching descendant test instances
     function hasMatchingTestDescendant(suite: ITestSuite): boolean {
-        for (let i = 0; i < suite.tests.length; i++) {
-            if (testMatches(suite.tests[i])) {
-                return true;
-            }
-        }
-
-        for (let i = 0; i < suite.suites.length; i++) {
-            if (hasMatchingTestDescendant(suite.suites[i])) {
-                return true;
-            }
-        }
-
-        return false;
+        return arrSome(suite.tests, (test) => testMatches(test)) || arrSome(suite.suites, (child) => hasMatchingTestDescendant(child));
     }
 
     return {

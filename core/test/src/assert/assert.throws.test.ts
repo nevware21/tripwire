@@ -2,7 +2,7 @@
  * @nevware21/tripwire
  * https://github.com/nevware21/tripwire
  *
- * Copyright (c) 2024 NevWare21 Solutions LLC
+ * Copyright (c) 2024-2026 NevWare21 Solutions LLC
  * Licensed under the MIT license.
  */
 
@@ -10,6 +10,7 @@ import { assert } from "../../../src/assert/assertClass";
 import { AssertionFailure } from "../../../src/assert/assertionFailure";
 import { expect } from "../../../src/assert/expect";
 import { checkError } from "../support/checkError";
+import { ownWording } from "../support/ownWording";
 
 describe("assert.throws", () => {
 
@@ -92,6 +93,105 @@ describe("assert.throws", () => {
         }, customMessage);
 
         expect(() => assert.throws(() => {}, null, null, customMessage)).toThrowError(new AssertionFailure(customMessage));
+    });
+
+    it("should fail with the message given after a message string or RegExp", () => {
+        // Regression: the string or RegExp was shown in place of the message given after it, as in 0.1.8
+        function failure(fn: () => void): string {
+            try {
+                fn();
+            } catch (e) {
+                // The error that was thrown follows the failure's own message
+                return ownWording(e.message.split("\n\nCaused by: ")[0]);
+            }
+
+            return "(passed)";
+        }
+
+        const thrower = () => {
+            throw new Error("test");
+        };
+
+        assert.equal(failure(() => assert.throws(thrower, /nomatch/, "custom message")), "custom message");
+        assert.equal(failure(() => assert.throws(thrower, "nomatch", "custom message")), "custom message");
+        assert.equal(failure(() => assert.throws(() => {}, /test/, "custom message")), "custom message");
+        assert.equal(failure(() => assert.doesNotThrow(thrower, /test/, "custom message")), "not custom message");
+        assert.equal(failure(() => expect(thrower).to.throw(/nomatch/, "custom message")), "custom message");
+
+        // The string or RegExp is still what the error's message is checked against
+        assert.equal(failure(() => assert.throws(thrower, /test/, "custom message")), "(passed)");
+        assert.equal(failure(() => assert.doesNotThrow(thrower, /nomatch/, "custom message")), "(passed)");
+
+        // After both criteria, the message comes first, unchanged
+        assert.equal(failure(() => assert.throws(thrower, TypeError, /test/, "custom message")),
+            "custom message: expected [Function:thrower] to throw an error of type TypeError() with a message matching /test/ but [Error:\"test\"] was thrown");
+    });
+
+    it("should match a string after the function or the error type against the message, as the node-assert guide warns", () => {
+        function failure(fn: () => void): string {
+            try {
+                fn();
+            } catch (e) {
+                return ownWording(e.message.split("\n\nCaused by: ")[0]);
+            }
+
+            return "(passed)";
+        }
+
+        const invalid = () => {
+            throw new TypeError("Invalid input");
+        };
+
+        // Node's assert takes each string as the message to fail with, and passes both
+        assert.equal(failure(() => assert.throws(invalid, TypeError, "should throw a TypeError")),
+            "expected [Function:invalid] to throw an error of type TypeError() with a message containing \"should throw a TypeError\" but [TypeError:\"Invalid input\"] was thrown");
+        assert.equal(failure(() => assert.throws(invalid, "should throw")),
+            "expected [Function:invalid] to throw an error with a message containing \"should throw\" but it was \"Invalid input\"");
+
+        // The guide's forms, with the message to fail with fourth
+        assert.equal(failure(() => assert.throws(invalid, TypeError, null, "should throw a TypeError")), "(passed)");
+        assert.equal(failure(() => assert.throws(invalid, null, null, "should throw")), "(passed)");
+        assert.equal(failure(() => assert.throws(invalid, TypeError, "Invalid input", "should throw a TypeError")), "(passed)");
+        assert.equal(failure(() => assert.throws(() => {}, TypeError, null, "should throw a TypeError")),
+            "should throw a TypeError: expected [Function] to throw an error");
+        assert.equal(failure(() => assert.throws(() => {}, null, null, "should throw")),
+            "should throw: expected [Function] to throw an error");
+
+        // A message after a RegExp is the message to fail with in both
+        assert.equal(failure(() => assert.throws(invalid, /Invalid/, "should fail")), "(passed)");
+        assert.equal(failure(() => assert.throws(invalid, /failed/, "should fail")), "should fail");
+    });
+
+    it("should fail when a thrown value with no message is checked for a message string", () => {
+        // Regression: checking a thrown null or undefined for a string threw a TypeError from indexOf, as in 0.1.8
+        function caught(fn: () => void): any {
+            try {
+                fn();
+            } catch (e) {
+                return e;
+            }
+
+            return null;
+        }
+
+        const throwsNull = function throwsNull() {
+            throw null;
+        };
+        const throwsUndefined = function throwsUndefined() {
+            throw undefined;
+        };
+
+        let e = caught(() => assert.throws(throwsNull, "x"));
+        assert.ok(e instanceof AssertionFailure, "fails as an assertion");
+        assert.equal(ownWording(e.message), "expected [Function:throwsNull] to throw an error with a message containing \"x\" but it was null");
+
+        e = caught(() => assert.throws(throwsUndefined, TypeError, "x"));
+        assert.ok(e instanceof AssertionFailure, "fails as an assertion");
+        assert.equal(ownWording(e.message), "expected [Function:throwsUndefined] to throw an error of type TypeError() with a message containing \"x\" but undefined was thrown");
+
+        // A message that is missing contains nothing, so it is not thrown with one containing "x"
+        assert.doesNotThrow(throwsNull, "x");
+        assert.doesNotThrow(throwsUndefined, "x");
     });
 
     it("should assert when not passed a function", () => {

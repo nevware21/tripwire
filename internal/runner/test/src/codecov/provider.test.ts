@@ -42,7 +42,7 @@ function recordingInstrumenter(coverageFor?: (file: string) => CoverageEntry | n
     const instrumenter = {
         calls: [] as any[],
         instrument(source: string, moduleId: string, inputSourceMap?: any): string {
-            instrumenter.calls.push({ moduleId, hasMap: !!inputSourceMap });
+            instrumenter.calls.push({ moduleId, source, hasMap: !!inputSourceMap });
             if (failFor && failFor.test(moduleId)) {
                 throw new Error("cannot instrument " + moduleId);
             }
@@ -255,6 +255,31 @@ describe("codecov provider", () => {
             assert.deepEqual(Object.keys(provider.fillUninstrumentedFiles({}, project)).map((k) => path.basename(k)), [ "other.ts" ]);
         });
 
+        it("does not add a file that is excluded", () => {
+            const parsed = { coverageExclude: [ "src/n*.ts", "src/types.ts" ] };
+            const provider = new DefaultCoverageProvider(recordingInstrumenter(coverageFor), new DefaultCoverageFilter(), recordingReporter(), parsed);
+
+            assert.deepEqual(Object.keys(provider.fillUninstrumentedFiles({}, project)).map((k) => path.basename(k)).sort(), [ "broken.ts", "covered.ts" ]);
+        });
+
+        it("compiles a file it adds with the config file's compiler options", () => {
+            const compiledWith = (tsconfigOverrides?: any) => {
+                const instrumenter = recordingInstrumenter(coverageFor);
+                new DefaultCoverageProvider(instrumenter, new DefaultCoverageFilter(), recordingReporter(), {
+                    coverageSrc: [ "extra/*.ts" ],
+                    tsconfigOverrides: tsconfigOverrides
+                }).fillUninstrumentedFiles({}, project);
+
+                return instrumenter.calls[0].source;
+            };
+
+            fs.mkdirSync(path.join(project, "extra"));
+            fs.writeFileSync(path.join(project, "extra", "arrow.ts"), "const twice = (x: number) => x * 2;\nexport { twice };\n", "utf8");
+
+            assert.includes(compiledWith(), "const twice = (x) => x * 2;");
+            assert.includes(compiledWith({ target: "ES5" }), "var twice = function (x) { return x * 2; };");
+        });
+
         it("applies the erased coverage mode to files that compile away entirely", () => {
             function typesEntryFor(mode?: string): CoverageEntry | undefined {
                 const provider = new DefaultCoverageProvider(recordingInstrumenter(coverageFor), new DefaultCoverageFilter(), recordingReporter(), mode ? { erasedCoverageMode: mode } : {});
@@ -319,6 +344,14 @@ describe("codecov provider", () => {
             assert.ok(provider.filter instanceof DefaultCoverageFilter);
             assert.ok(provider.reporter instanceof NycCoverageReporter);
             assert.equal(provider.instrumenter.instrument("x", "/proj/a.js"), "x", "the instrumenter name is trimmed and 'none' disables it");
+        });
+
+        it("excludes what --coverage-exclude matches from what is instrumented and reported", () => {
+            const root = path.resolve("proj");
+            const provider = createDefaultCoverageProvider(root, { coverageInstrumenter: "none", coverageExclude: [ "src/gen/**" ] });
+
+            assert.isFalse(provider.filter.isInScope(path.join(root, "src", "gen", "a.ts"), root));
+            assert.isTrue(provider.filter.isInScope(path.join(root, "src", "a.ts"), root));
         });
 
         it("defaults to istanbul-lib-instrument", () => {

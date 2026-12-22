@@ -21,6 +21,7 @@
  * to that server as the page's results.
  *
  * `env` sets environment variables for the step only.
+ * `execArgv` adds to the options Node was started with, as process.execArgv gives them, for the step only.
  * `tty` makes stdout look like a terminal for the step, which turns on the progress output.
  * `stubSpawn` keeps an open launch from starting the system browser: its spawn calls are recorded
  * in the step's results as `spawned` instead.
@@ -198,6 +199,11 @@ function _forgetProject(cwd) {
             process.env[name] = step.env[name];
         });
 
+        const orgExecArgv = process.execArgv;
+        if (step.execArgv) {
+            process.execArgv = orgExecArgv.concat(step.execArgv);
+        }
+
         const orgIsTTY = process.stdout.isTTY;
         if (step.tty) {
             process.stdout.isTTY = true;
@@ -225,6 +231,7 @@ function _forgetProject(cwd) {
         console.warn = orgConsole.warn;
         console.error = orgConsole.error;
         process.stdout.isTTY = orgIsTTY;
+        process.execArgv = orgExecArgv;
         childProcess.spawn = orgSpawn;
         Object.keys(orgEnv).forEach((name) => {
             if (orgEnv[name] === undefined) {
