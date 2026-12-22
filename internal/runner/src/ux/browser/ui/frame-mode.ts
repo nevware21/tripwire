@@ -9,7 +9,7 @@
 import { createPromise } from "@nevware21/ts-async";
 import { scheduleTimeoutWith } from "@nevware21/ts-utils";
 import { createReporter } from "../../../reporters";
-import { installDefineRegistry, createRequire, getBrowserLoaderContext, buildSuite, setTripwireGlobals } from "../../../shared/moduleLoader";
+import { applyGlobalRunnerConfig, installDefineRegistry, createRequire, getBrowserLoaderContext, buildSuite, setTripwireGlobals } from "../../../shared/moduleLoader";
 import { createSettingsGrepFilter, createSelectionFilter, applyFilters } from "../../../shared/filters";
 import { createBailListener } from "../../../shared/bailListener";
 import { getSuitePartsFromNode, createAssertionLabel } from "../../../shared/suiteNames";
@@ -118,7 +118,16 @@ async function _runBrowserInFrame(payloadObj: any, selection: any) {
     setTripwireGlobals(tripwire, window);
 
     var settings = payloadObj.settings || {};
-    var suite = await buildSuite(tripwire, req, payloadObj, settings);
+    var restoreRunnerConfig = applyGlobalRunnerConfig(tripwire, settings);
+    try {
+        return await _runSuiteInFrame(tripwire, req, uncaught, payloadObj, settings, selection);
+    } finally {
+        restoreRunnerConfig();
+    }
+}
+
+async function _runSuiteInFrame(tripwire: any, req: (id: string) => any, uncaught: any, payloadObj: any, settings: any, selection: any) {
+    var suite = await buildSuite(tripwire, req, payloadObj);
 
     // --coverage: force-load every src/**/*.ts file the run wasn't otherwise going to
     // require(), purely so its module-load code contributes real coverage (see
@@ -333,7 +342,7 @@ export async function frameInitialize() {
             var req = _createFrameRequire();
             var tripwire = req(payload.tripwireModuleId);
             setTripwireGlobals(tripwire, window);
-            var suite = await buildSuite(tripwire, req, payload, payload.settings || {});
+            var suite = await buildSuite(tripwire, req, payload);
             discovery = collectSuiteAndTests(suite);
         } else {
             discovery = createEmptyDiscovery();

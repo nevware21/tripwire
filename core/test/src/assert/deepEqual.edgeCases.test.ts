@@ -7,6 +7,7 @@
  */
 
 import { assert } from "../../../src/assert/assertClass";
+import { expect } from "../../../src/assert/expect";
 import { assertConfig } from "../../../src/config/assertConfig";
 import { checkError } from "../support/checkError";
 
@@ -66,6 +67,58 @@ describe("deepEqual edge cases and depth limits", () => {
             checkError(() => {
                 assert.deepEqual(obj1, obj2);
             }, /expected .* to deeply equal .*/);
+        });
+
+        it("should compare the values of symbol keys, as Node.js and Chai do", () => {
+            const sym = Symbol("key");
+            const other = Symbol("other");
+
+            assert.deepEqual({ [sym]: { a: [1] } }, { [sym]: { a: [1] } });
+            assert.deepStrictEqual({ a: 1, [sym]: 1, [other]: 2 }, { [other]: 2, [sym]: 1, a: 1 }, "in any order");
+            assert.notDeepEqual({ [sym]: 1 }, { [sym]: 2 });
+            assert.notDeepStrictEqual({ a: { [sym]: 1 } }, { a: { [sym]: 2 } });
+            expect({ [sym]: 1 }).to.not.deep.equal({ [sym]: 2 });
+
+            checkError(() => {
+                assert.deepEqual({ [sym]: 1 }, { [sym]: 2 });
+            }, /expected .* to deeply equal .*/);
+            checkError(() => {
+                assert.deepStrictEqual({ a: 1, [sym]: { b: 1 } }, { a: 1, [sym]: { b: 2 } });
+            }, /expected .* to deeply and strictly equal .*/);
+        });
+
+        it("should not match different symbol keys with the same description, or a name spelt like one", () => {
+            assert.notDeepEqual({ [Symbol("key")]: 1 }, { [Symbol("key")]: 1 });
+            assert.notDeepStrictEqual({ [Symbol("key")]: 1 }, { [Symbol("key")]: 1 });
+            assert.notDeepEqual({ [Symbol("key")]: 1 }, { "Symbol(key)": 1 });
+            assert.deepEqual({ [Symbol.for("key")]: 1 }, { [Symbol.for("key")]: 1 }, "one symbol, from the registry");
+        });
+
+        it("should compare an object's own iterator by the values it gives, rather than as a function", () => {
+            function iterable(values: any[], props?: any): any {
+                return Object.assign({ [Symbol.iterator]: () => values[Symbol.iterator]() }, props);
+            }
+
+            assert.deepEqual(iterable([1, { a: 2 }]), iterable([1, { a: 2 }]));
+            assert.deepStrictEqual(iterable([1], { b: 1 }), iterable([1], { b: 1 }));
+            assert.notDeepEqual(iterable([1, 2]), iterable([1, 3]));
+            assert.notDeepEqual(iterable([1, 2]), iterable([1]));
+            assert.notDeepEqual(iterable([1], { b: 1 }), iterable([1], { b: 2 }), "nor when its other keys differ");
+            assert.notDeepEqual(iterable([1], { b: 1 }), { b: 1 }, "nor when the other has none");
+            assert.notDeepEqual({ [Symbol.iterator]: 1 }, { [Symbol.iterator]: 2 }, "a value that is not an iterator as it is");
+
+            const loop: any[] = [];
+            const other: any[] = [];
+            loop.push(iterable(loop));
+            other.push(iterable(other));
+            assert.deepEqual(loop[0], other[0], "one that gives itself");
+        });
+
+        it("should ignore a symbol key that is not enumerable", () => {
+            const hidden = Object.defineProperty({ a: 1 }, Symbol("hidden"), { value: 1, enumerable: false });
+
+            assert.deepEqual(hidden, { a: 1 });
+            assert.deepStrictEqual({ a: 1 }, hidden);
         });
     });
 

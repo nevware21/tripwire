@@ -23,6 +23,8 @@ describe("client worker runner", function () {
     let scripts: { [url: string]: () => void };
     // The after hooks the stopped suite ran
     let cleanedUp: string[] = [];
+    // The timeout, slow threshold and retries each hook and test of the settings suite ran with
+    let ranWith: { [name: string]: number[] } = {};
 
     // The modules the page would serve: tripwire itself, and a test module using it
     function defineModules(scope: any): void {
@@ -77,6 +79,22 @@ describe("client worker runner", function () {
                 tw.describe("leaky", () => {
                     tw.it("passes", () => {
                         tw.assert.equal(1, 1);
+                    });
+                });
+            }),
+            "/test/settings.js": () => scope.__tripwireDefine__("/test/settings", (require: any) => {
+                const tw = require("/tripwire");
+                const note = (name: string) => function (this: any) {
+                    ranWith[name] = [ this.timeout(), this.slow(), this.retries() ];
+                };
+                tw.describe("settings", () => {
+                    tw.before(note("before"));
+                    tw.it("sets none of its own", note("test"));
+                    tw.describe("of its own", function (this: any) {
+                        this.timeout(20000);
+                        this.slow(300);
+                        this.retries(1);
+                        tw.it("has its suite's", note("own test"));
                     });
                 });
             }),
@@ -216,6 +234,22 @@ describe("client worker runner", function () {
         const result = messages[messages.length - 1];
         assert.equal(result.summary.passed, 1);
         assert.equal(result.summary.failed, 0);
+    });
+
+    it("runs hooks and tests with the run's timeout, slow threshold and retries, other than those a suite set for itself", async () => {
+        ranWith = {};
+        await post({
+            payload: payload({
+                moduleUrls: { tripwire: "/tripwire.js", settings: "/test/settings.js" },
+                entryIds: [ "/test/settings" ],
+                settings: { timeout: 5000, slow: 200, retries: 3, reporter: [ "dot" ] }
+            }),
+            autoFinish: true
+        });
+
+        assert.equal(ranWith.before[0], 5000, "a hook too");
+        assert.deepEqual(ranWith.test, [ 5000, 200, 3 ]);
+        assert.deepEqual(ranWith["own test"], [ 20000, 300, 1 ]);
     });
 
     it("posts the error when the run cannot start", async () => {

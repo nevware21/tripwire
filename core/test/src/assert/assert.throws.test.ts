@@ -162,6 +162,33 @@ describe("assert.throws", () => {
         assert.equal(failure(() => assert.throws(invalid, /failed/, "should fail")), "should fail");
     });
 
+    it("should pass doesNotThrow given a message the error does not contain, as the node-assert guide warns", () => {
+        function failure(fn: () => void): string {
+            try {
+                fn();
+            } catch (e) {
+                return ownWording(e.message.split("\n\nCaused by: ")[0]);
+            }
+
+            return "(passed)";
+        }
+
+        const invalid = () => {
+            throw new TypeError("Invalid input");
+        };
+
+        // Node's assert takes each string as the message to fail with, and fails both
+        assert.equal(failure(() => assert.doesNotThrow(invalid, "should not throw")), "(passed)");
+        assert.equal(failure(() => assert.doesNotThrow(invalid, TypeError, "should not throw")), "(passed)");
+
+        // The guide's forms, with the message to fail with fourth
+        assert.equal(failure(() => assert.doesNotThrow(invalid, null, null, "should not throw")),
+            "should not throw: not expected [Function:invalid] to throw an error but [TypeError:\"Invalid input\"] was thrown");
+        assert.equal(failure(() => assert.doesNotThrow(invalid, TypeError, null, "should not throw a TypeError")),
+            "should not throw a TypeError: not expected [Function:invalid] to throw an error of type TypeError() but threw [TypeError:\"Invalid input\"]");
+        assert.equal(failure(() => assert.doesNotThrow(() => {}, null, null, "should not throw")), "(passed)");
+    });
+
     it("should fail when a thrown value with no message is checked for a message string", () => {
         // Regression: checking a thrown null or undefined for a string threw a TypeError from indexOf, as in 0.1.8
         function caught(fn: () => void): any {

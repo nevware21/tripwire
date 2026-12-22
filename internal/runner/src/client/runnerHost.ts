@@ -54,33 +54,5 @@ export function createRunnerHost(tripwire: ITripwireModule, settings: any): any 
     };
 }
 
-export function applyGlobalRunnerConfig(tripwire: any, settings: any): () => void {
-    const assertConfig = tripwire ? tripwire.assertConfig : null;
-    if (!assertConfig) {
-        return () => { /* noop */ };
-    }
-
-    const trackedKeys = ["timeout", "slow", "retries"];
-    const previous: any = {};
-    const changed: string[] = [];
-
-    for (let i = 0; i < trackedKeys.length; i++) {
-        const key = trackedKeys[i];
-        const value = settings ? (settings as any)[key] : undefined;
-        if (value !== undefined) {
-            previous[key] = assertConfig[key];
-            assertConfig[key] = value;
-            changed.push(key);
-        }
-    }
-
-    return () => {
-        for (let i = 0; i < changed.length; i++) {
-            assertConfig[changed[i]] = previous[changed[i]];
-        }
-    };
-}
-
-// Suite construction and the per-test slow/timeout/retries application that used to be
-// duplicated here now live in ../shared/moduleLoader.ts, which both this (worker) target and
-// the browser frame import directly.
+// Suite construction and the slow/timeout/retries application live in ../shared/moduleLoader.ts,
+// which both this (worker) target and the browser frame import directly.

@@ -478,9 +478,7 @@ export function invalidateTypeScriptProgramCache(): void {
     // The resolved project file list is a snapshot of the same on-disk state -- a test file
     // created since the last build changes what the tsconfig's `include` expands to, so it goes
     // stale for exactly the same reasons and has to be dropped with it.
-    Object.keys(_projectFileNamesCache).forEach((key) => {
-        delete _projectFileNamesCache[key];
-    });
+    invalidateProjectFileNames();
 
     // A discarded Program has not been checked -- the replacement is a fresh snapshot of
     // whatever is on disk now, which is precisely the state a --watch rebuild needs checked
@@ -488,6 +486,18 @@ export function invalidateTypeScriptProgramCache(): void {
     // type-check.
     Object.keys(_checkedPrograms).forEach((key) => {
         delete _checkedPrograms[key];
+    });
+}
+
+/**
+ * Discards the file lists resolved from each tsconfig, so that the next {@link getProjectFileNames}
+ * reads its tsconfig again. A build drops them through {@link invalidateTypeScriptProgramCache}; a
+ * check that comes before any build, as the browser and worker `--watch` loop's scope check does,
+ * drops them itself, or a tsconfig mended since the last round is never read.
+ */
+export function invalidateProjectFileNames(): void {
+    objForEachKey(_projectFileNamesCache, (key) => {
+        delete _projectFileNamesCache[key];
     });
 }
 

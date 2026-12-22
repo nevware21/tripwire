@@ -7,7 +7,7 @@
  */
 
 import { createPromise } from "@nevware21/ts-async";
-import { ICachedValue, scheduleTimeout } from "@nevware21/ts-utils";
+import { arrForEach, ICachedValue, scheduleTimeout } from "@nevware21/ts-utils";
 import { assert } from "../../../src/assert/assertClass";
 import { withHost } from "../../../src/config/configHost";
 import { AbortError } from "../../../src/errors/abortError";
@@ -820,6 +820,73 @@ describe("runner behaviour", () => {
             assert.ok(result.error instanceof SkipError);
         });
 
+        it("should run the afterEach hooks of the suite whose beforeEach skipped and of those around it, as Mocha does", async () => {
+            const calls: string[] = [];
+            const root = build(() => {
+                selfDescribe("outer", () => {
+                    selfBeforeEach(() => {
+                        calls.push("outer beforeEach");
+                    });
+                    selfAfterEach(() => {
+                        calls.push("outer afterEach");
+                    });
+                    selfDescribe("skips", () => {
+                        selfBeforeEach(function (this: ITestContext) {
+                            calls.push("skipping beforeEach");
+                            this.skip();
+                        });
+                        selfBeforeEach(() => {
+                            calls.push("the next beforeEach");
+                        });
+                        selfAfterEach(() => {
+                            calls.push("skipping suite's afterEach");
+                        });
+                        selfDescribe("inner", () => {
+                            selfBeforeEach(() => {
+                                calls.push("inner beforeEach");
+                            });
+                            selfAfterEach(() => {
+                                calls.push("inner afterEach");
+                            });
+                            selfIt("test", () => {
+                                calls.push("test");
+                            });
+                        });
+                    });
+                });
+            });
+
+            const runner = createTestRunner(root);
+            await runner.run();
+
+            assert.deepEqual(calls, ["outer beforeEach", "skipping beforeEach", "skipping suite's afterEach", "outer afterEach"], "the inner suite set nothing up to undo");
+            assert.equal(runner.getTestResult(root.suites[0].suites[0].suites[0].tests[0]).status, TestStatus.Skipped);
+            assert.equal(runner.getResults().skipped, 1);
+        });
+
+        it("should keep a test its beforeEach skipped as skipped when an afterEach then fails, and list the hook's failure", async () => {
+            const root = build(() => {
+                selfDescribe("suite", () => {
+                    selfBeforeEach(function (this: ITestContext) {
+                        this.skip();
+                    });
+                    selfAfterEach("broken teardown", () => {
+                        throw new Error("teardown failed");
+                    });
+                    selfIt("test", () => {});
+                });
+            });
+
+            const runner = createTestRunner(root);
+            await runner.run();
+
+            const results = runner.getResults();
+            assert.equal(runner.getTestResult(root.suites[0].tests[0]).status, TestStatus.Skipped);
+            assert.equal(results.failed, 0);
+            assert.equal(results.hookFailures.length, 1);
+            assert.equal(results.hookFailures[0].message, "teardown failed");
+        });
+
         it("should fail a passing test when its afterEach hook fails", async () => {
             const root = build(() => {
                 selfDescribe("suite", () => {
@@ -998,6 +1065,111 @@ describe("runner behaviour", () => {
             assert.equal(outcome.result.status, TestStatus.Aborted);
             assert.equal(outcome.result.reason, "Bail: first test failure");
         });
+
+        it("should stop the whole run, as --bail does, not only the suite of the test it was aborted at", async () => {
+            const executed: string[] = [];
+            let teardownRan = false;
+            const root = build(() => {
+                selfDescribe("first", () => {
+                    selfAfter(() => {
+                        teardownRan = true;
+                    });
+                    selfDescribe("inner", () => {
+                        selfIt("fails", () => {
+                            executed.push("fails");
+                            assert.equal(1, 2, "the first failure");
+                        });
+                    });
+                    selfDescribe("inner sibling", () => {
+                        selfIt("inner sibling test", () => {
+                            executed.push("inner sibling test");
+                        });
+                    });
+                });
+                // Each test file's suites sit beside one another in the root, as this one does
+                selfDescribe("second", () => {
+                    selfIt("second test", () => {
+                        executed.push("second test");
+                    });
+                    selfDescribe("nested", () => {
+                        selfIt("nested test", () => {
+                            executed.push("nested test");
+                        });
+                    });
+                });
+            });
+
+            const runner = createTestRunner(root);
+            runner.addListener({
+                onDone: (event: ListenerEvent, lazy: ICachedValue<IListenerContext>): INotifyResult | void => {
+                    const ctx = lazy.v;
+                    if (event === eListenerEvent.Test && ctx.end && ctx.end.status === "failed") {
+                        return { action: eListenerAction.Abort, reason: "Bail: first test failure" };
+                    }
+                }
+            });
+            await runner.run();
+
+            assert.deepEqual(executed, ["fails"], "no test after the failure runs, in its suite or any other");
+            const unrun = [
+                root.suites[0].suites[1].tests[0],
+                root.suites[1].tests[0],
+                root.suites[1].suites[0].tests[0]
+            ];
+            arrForEach(unrun, (test) => {
+                const result = runner.getTestResult(test);
+                assert.equal(result.status, TestStatus.Skipped, test.description + " is reported as never run");
+                assert.isTrue(result.aborted);
+                assert.equal(result.reason, "Bail: first test failure");
+            });
+            assert.isTrue(runner.getSuiteResult(root.suites[1]).aborted, "the suite after it never ran");
+            assert.isTrue(teardownRan, "the afterAll of a suite the run was in still runs, as Mocha's --bail runs it");
+
+            const results = runner.getResults();
+            assert.equal(results.total, 4);
+            assert.equal(results.failed, 1);
+            assert.equal(results.skipped, 3);
+            assert.equal(results.passed, 0);
+
+            // The next run starts afresh
+            executed.length = 0;
+            await runner.run();
+            assert.deepEqual(executed, ["fails"]);
+        });
+
+        it("should stop the whole run when a suite nested in another is aborted as it starts", async () => {
+            const executed: string[] = [];
+            const root = build(() => {
+                selfDescribe("outer", () => {
+                    selfDescribe("inner", () => {
+                        selfIt("inner test", () => {
+                            executed.push("inner test");
+                        });
+                    });
+                    selfDescribe("inner sibling", () => {
+                        selfIt("inner sibling test", () => {
+                            executed.push("inner sibling test");
+                        });
+                    });
+                });
+                selfDescribe("later", () => {
+                    selfIt("later test", () => {
+                        executed.push("later test");
+                    });
+                });
+            });
+
+            const runner = createTestRunner(root);
+            runner.addListener(answering("start", eListenerEvent.Suite, eListenerAction.Abort, "inner aborted", (ctx) => !!ctx.suite && ctx.suite.description === "inner"));
+            await runner.run();
+
+            assert.deepEqual(executed, []);
+            const later = runner.getTestResult(root.suites[1].tests[0]);
+            assert.equal(later.status, TestStatus.Skipped, "the suite after the one it was in is not run either");
+            assert.isTrue(later.aborted);
+            assert.equal(later.reason, "inner aborted");
+            assert.equal(runner.getResults().skipped, 3);
+        });
     });
 
     describe("filters", () => {
@@ -1101,6 +1273,126 @@ describe("runner behaviour", () => {
             assert.equal(root.suites[0].tests[0].slow, 1, "the threshold is recorded on the test");
         });
 
+        it("should share what a hook or a test sets between a suite's hooks and tests, and with its nested suites, as Mocha does", async () => {
+            const seen: string[] = [];
+            function see(where: string, self: ITestContext): void {
+                seen.push(where + ": db=" + self.db + " each=" + self.each + " inner=" + self.inner);
+            }
+
+            const root = build(() => {
+                selfDescribe("suite", () => {
+                    selfBefore(function (this: ITestContext) {
+                        this.db = "open";
+                    });
+                    selfBeforeEach(function (this: ITestContext) {
+                        // Its own suite's context, whichever suite the test is in
+                        this.each = (this.each || 0) + 1;
+                    });
+                    selfIt("one", async function (this: ITestContext) {
+                        see("one", this);
+                        await wait(1);
+                        this.db = "changed";
+                    });
+                    selfIt("two", function (this: ITestContext) {
+                        see("two", this);
+                    });
+                    selfDescribe("nested", () => {
+                        selfBefore(function (this: ITestContext) {
+                            see("nested before", this);
+                            this.db = "nested's own";
+                            this.inner = "yes";
+                        });
+                        selfIt("three", function (this: ITestContext) {
+                            see("three", this);
+                        });
+                        selfAfterEach(function (this: ITestContext) {
+                            see("nested afterEach", this);
+                        });
+                        selfAfter(function (this: ITestContext) {
+                            see("nested after", this);
+                        });
+                    });
+                    selfAfter(function (this: ITestContext) {
+                        see("after", this);
+                    });
+                });
+                selfDescribe("sibling", () => {
+                    selfIt("four", function (this: ITestContext) {
+                        see("four", this);
+                    });
+                });
+            });
+
+            const expected = [
+                "one: db=open each=1 inner=undefined",
+                "two: db=changed each=2 inner=undefined",
+                "nested before: db=changed each=2 inner=undefined",
+                "three: db=nested's own each=3 inner=yes",
+                "nested afterEach: db=nested's own each=3 inner=yes",
+                "nested after: db=nested's own each=3 inner=yes",
+                "after: db=changed each=3 inner=undefined",
+                "four: db=undefined each=undefined inner=undefined"
+            ];
+
+            const runner = createTestRunner(root);
+            await runner.run();
+            assert.deepEqual(seen, expected);
+            assert.equal(runner.getResults().passed, 4);
+
+            // A rerun, as --watch makes, starts with nothing set
+            seen.length = 0;
+            await runner.run();
+            assert.deepEqual(seen, expected);
+        });
+
+        it("should keep the timeout, slow threshold and retries of each test and hook its own, and currentTest to a test's", async () => {
+            const seen: any[] = [];
+            const names: any[] = [];
+            let attempts = 0;
+            function see(self: ITestContext): void {
+                seen.push([self.timeout(), self.slow(), self.retries()]);
+                names.push(self.currentTest && self.currentTest.description);
+            }
+
+            const root = build(() => {
+                selfDescribe("suite", () => {
+                    selfBefore(function (this: ITestContext) {
+                        see(this);
+                        assert.strictEqual(this.timeout(150).slow(160).retries(7), this, "chained from the same object");
+                        see(this);
+                    });
+                    selfIt("one", function (this: ITestContext) {
+                        see(this);
+                        this.timeout(250).slow(260).retries(2);
+                        see(this);
+                        attempts++;
+                        assert.equal(attempts, 3, "passes at its second retry");
+                    });
+                    selfIt("two", function (this: ITestContext) {
+                        see(this);
+                    });
+                    selfAfter(function (this: ITestContext) {
+                        see(this);
+                    });
+                });
+            });
+
+            const runner = createTestRunner(root);
+            await runner.run();
+
+            const results = runner.getResults();
+            assert.equal(results.passed, 2);
+            assert.isUndefined(results.hookFailures);
+            assert.equal(attempts, 3);
+
+            // The slow threshold is kept on the test it was set for, so its retries start with it
+            const defaults = [2000, 75, 0];
+            const slower = [2000, 260, 0];
+            const changed = [250, 260, 2];
+            assert.deepEqual(seen, [defaults, [150, 160, 7], defaults, changed, slower, changed, slower, changed, defaults, defaults]);
+            assert.deepEqual(names, [undefined, undefined, "one", "one", "one", "one", "one", "one", "two", undefined]);
+        });
+
         it("should refresh the timer when an asynchronous test re-applies its current timeout", async () => {
             const root = build(() => {
                 selfDescribe("suite", () => {
@@ -1183,6 +1475,93 @@ describe("runner behaviour", () => {
             assert.equal(runner.getTestResult(tests[1]).status, TestStatus.Failed);
             assert.equal(runner.getTestResult(tests[1]).error.message, "failed synchronously");
             assert.equal(runner.getTestResult(tests[2]).status, TestStatus.Passed);
+        });
+
+        it("should end a function that takes done and returns a promise by done, or the promise's rejection, as Mocha does", async () => {
+            const overspecified = "Resolution method is overspecified. Specify a callback *or* return a Promise; not both.";
+            const root = build(() => {
+                selfDescribe("suite", () => {
+                    selfIt("fails late through done", async function (done) {
+                        scheduleTimeout(() => done(new Error("late failure")), 5);
+                    });
+                    selfIt("rejects before done is called", async function (done) {
+                        if (done) {
+                            throw new Error("rejected first");
+                        }
+                    });
+                    selfIt("calls done at once and returns a promise", async function (done) {
+                        done();
+                    });
+                    selfIt("calls done later and returns a promise", async function (done) {
+                        await wait(1);
+                        done();
+                    });
+                    selfIt("throws after calling done", function (done) {
+                        done();
+                        throw new Error("thrown after done");
+                    });
+                    selfIt("fails through done at once and returns a promise", async function (done) {
+                        done(new Error("failed at once"));
+                    });
+                    selfIt("calls done at once and returns a promise that rejects", function (done) {
+                        done();
+                        // Handled here, as a rejection nothing handles is the CLI's to report
+                        const rejects = createPromise((_resolve, reject) => reject(new Error("after done")));
+                        rejects.catch(() => {});
+
+                        return rejects as any;
+                    });
+                });
+            });
+
+            const runner = createTestRunner(root);
+            await runner.run();
+
+            const tests = root.suites[0].tests;
+            const late = runner.getTestResult(tests[0]);
+            assert.equal(late.status, TestStatus.Failed, "the promise it returned at once did not pass it");
+            assert.equal(late.error.message, "late failure");
+            assert.equal(runner.getTestResult(tests[1]).status, TestStatus.Failed);
+            assert.includes(runner.getTestResult(tests[1]).error.message, "rejected first");
+            assert.equal(runner.getTestResult(tests[2]).status, TestStatus.Passed, "done() ended it before there was a promise to be overspecified by");
+            assert.equal(runner.getTestResult(tests[3]).status, TestStatus.Failed);
+            assert.equal(runner.getTestResult(tests[3]).error.message, overspecified);
+            assert.equal(runner.getTestResult(tests[4]).status, TestStatus.Failed, "the throw comes after done(), and is not lost");
+            assert.includes(runner.getTestResult(tests[4]).error.message, "thrown after done");
+            assert.equal(runner.getTestResult(tests[5]).status, TestStatus.Failed);
+            assert.equal(runner.getTestResult(tests[5]).error.message, "failed at once");
+            assert.equal(runner.getTestResult(tests[6]).status, TestStatus.Passed);
+        });
+
+        it("should list each further call of done with the run's uncaught errors, after the test that made it", async () => {
+            const root = build(() => {
+                selfDescribe("suite", () => {
+                    selfIt("calls done twice", function (done) {
+                        done();
+                        done(new Error("second call"));
+                    });
+                    selfIt("calls done again later", function (done) {
+                        done();
+                        scheduleTimeout(() => done(), 1);
+                    });
+                    selfIt("is running when the late call comes", () => wait(20));
+                });
+            });
+
+            const runner = createTestRunner(root);
+            await runner.run();
+
+            const tests = root.suites[0].tests;
+            assert.equal(runner.getTestResult(tests[0]).status, TestStatus.Passed, "its first call ended it");
+            assert.equal(runner.getTestResult(tests[2]).status, TestStatus.Passed, "the late call is not the running test's failure");
+
+            const uncaught = runner.getResults().uncaughtErrors;
+            assert.equal(uncaught.length, 2);
+            assert.equal(uncaught[0].message, "done() called multiple times; in addition, done() received error: second call");
+            assert.equal(uncaught[0].after, "suite > calls done twice");
+            assert.includes(uncaught[0].stack, "done() called multiple times");
+            assert.equal(uncaught[1].message, "done() called multiple times");
+            assert.equal(uncaught[1].after, "suite > calls done again later");
         });
     });
 

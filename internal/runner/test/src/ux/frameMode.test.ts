@@ -8,6 +8,7 @@
 
 import * as tripwire from "@nevware21/tripwire";
 import { assert } from "@nevware21/tripwire";
+import { createRunnerHost } from "../../../src/client/runnerHost";
 import { RUNNING_NAME, SIGNAL_ALIVE, SIGNAL_LEFT, SIGNAL_NAME } from "../../../src/shared/liveness";
 import { installDefineRegistry } from "../../../src/shared/moduleLoader";
 import { uxDom } from "../support/uxDom";
@@ -38,6 +39,8 @@ describe("ux frame mode", function () {
     let stopsLeft = 0;
     // The pagehide events the leaving test gives the frame, as its browser would on a reload or a link
     let leaveEvents: any[] = [];
+    // The timeout, slow threshold and retries each hook and test of the settings suite ran with
+    let ranWith: { [name: string]: number[] } = {};
     let orgConsole: { [level: string]: any };
 
     const ORIGIN = "http://localhost:4321";
@@ -59,6 +62,13 @@ describe("ux frame mode", function () {
         installDefineRegistry(win);
         win.__tripwireDefine__("/tripwire", (_require: any, module: any) => {
             module.exports = tripwire;
+        });
+        // As it is in a page of its own, where the configuration the frame sets is the one its runner copies:
+        // here it is that of the run this test is in, and a runner copies the configuration outside any run
+        win.__tripwireDefine__("/tripwire-alone", (_require: any, module: any) => {
+            module.exports = Object.assign({}, tripwire, {
+                createTestRunner: (suite: any) => tripwire.createTestRunner(suite, createRunnerHost(tripwire as any, null))
+            });
         });
         win.__tripwireDefine__("/test/a", (require: any) => {
             const tw = require("/tripwire");
@@ -121,6 +131,24 @@ describe("ux frame mode", function () {
                 });
             });
         });
+        win.__tripwireDefine__("/test/settings", (require: any) => {
+            const tw = require("/tripwire");
+            const note = (name: string) => function (this: any) {
+                ranWith[name] = [ this.timeout(), this.slow(), this.retries() ];
+            };
+            tw.describe("settings", () => {
+                tw.before(note("before"));
+                tw.it("sets none of its own", note("test"));
+                tw.describe("of its own", function (this: any) {
+                    this.timeout(20000);
+                    this.slow(300);
+                    this.retries(1);
+                    tw.before(note("own before"));
+                    tw.it("has its suite's", note("own test"));
+                });
+                tw.after(note("after"));
+            });
+        });
         win.__tripwireDefine__("/src/extra", (_require: any, module: any) => {
             module.exports = "loaded for coverage";
         });
@@ -175,6 +203,7 @@ describe("ux frame mode", function () {
         postedTo = [];
         listeners = {};
         leaveEvents = [];
+        ranWith = {};
         // The CLI's binding is only there for the tests that give it
         [ "window", "fetch", "location", SIGNAL_NAME ].forEach((name) => {
             saved[name] = g[name];
@@ -279,6 +308,26 @@ describe("ux frame mode", function () {
 
         assert.equal(done.summary.failed, 1);
         assert.equal(done.summary.passed, 0, "nothing runs after the failure");
+    });
+
+    it("runs hooks and tests with the run's timeout, slow threshold and retries, other than those a suite set for itself", async () => {
+        const before = tripwire.assertConfig.timeout;
+        await initialize(Object.assign({}, PAYLOAD, {
+            tripwireModuleId: "/tripwire-alone",
+            entryIds: [ "/test/settings" ],
+            settings: { reporter: [ "dot" ], timeout: 5000, slow: 200, retries: 3 }
+        }));
+
+        send({ kind: "run", selection: {} });
+        const done = await waitFor("runDone");
+
+        assert.equal(done.summary.passed, 2);
+        assert.deepEqual(ranWith.test, [ 5000, 200, 3 ]);
+        assert.deepEqual(ranWith["own test"], [ 20000, 300, 1 ]);
+        assert.equal(ranWith.before[0], 5000, "a hook too");
+        assert.equal(ranWith.after[0], 5000);
+        assert.equal(ranWith["own before"][0], 20000);
+        assert.equal(tripwire.assertConfig.timeout, before, "put back once the run is over");
     });
 
     it("skips the suites and tests yet to start on Stop, but still runs the after hooks of what had, before Run Again reuses the frame", async () => {

@@ -30,7 +30,7 @@ import { arrFilter, arrForEach, arrMap, arrSome, asString, objKeys, strIndexOf }
 import { _resolveServerPolicy } from "../internal/resolveServerPolicy";
 import { _createRunnerHost } from "./runnerHost";
 import { _loadUxProvider } from "../client/loadUxProvider";
-import { _getCompileCacheStatus, _getCompileProvider, _getProjectFileNames, _registerTypeScriptHook, _invalidateTypeScriptTranspileCache, _setGraphTypeCheck } from "./compile";
+import { _getCompileCacheStatus, _getCompileProvider, _getProjectFileNames, _invalidateProjectFileNames, _registerTypeScriptHook, _invalidateTypeScriptTranspileCache, _setGraphTypeCheck } from "./compile";
 import { _findUncheckedFiles, _formatTypeCheckScope } from "../internal/typeCheckScope";
 import { _isUserError, _userError, _userErrorFiles } from "../internal/userError";
 import { _resolveBrowserDependency, _runInteractiveBrowserTarget, IBrowserWorkerModuleGraph, IGraphBuilders } from "./browser";
@@ -574,10 +574,7 @@ async function _runNodeOnce(tripwire: ITripwireModule, parsed: any, rejections: 
 
     const cwd = process.cwd();
     const executeStart = runnerNow();
-
-    if (parsed.preload && parsed.preload.length > 0) {
-        _preloadModules(parsed.preload, cwd);
-    }
+    const preload: string[] = parsed.preload || [];
 
     let files = _resolveTestFiles(parsed.patterns, parsed.ignore, cwd);
     if (!files.length) {
@@ -588,7 +585,9 @@ async function _runNodeOnce(tripwire: ITripwireModule, parsed: any, rejections: 
 
     _reportMatchedFiles(files, !!parsed.showFiles, cwd);
 
-    const hasTypeScript = _containsTypeScript(files);
+    // A TypeScript preload (`--require ./test/setup.ts`) is compiled by the hook below, as the test files
+    // are, so it is registered for one even when every test file is JavaScript
+    const hasTypeScript = _containsTypeScript(files) || _containsTypeScript(preload);
 
     if (hasTypeScript) {
         // `--compile`/`--type-check` used to also run a separate `tsc --noEmit` child process
@@ -625,6 +624,13 @@ async function _runNodeOnce(tripwire: ITripwireModule, parsed: any, rejections: 
         }
 
         _reportCompileCache();
+    }
+
+    // Once the hook is there, so that a TypeScript one is compiled with the project's tsconfig, as the
+    // browser and worker compile theirs: loaded before it, Node 18 and 20 took one for JavaScript, and a
+    // later Node stripped its types without the tsconfig, failing on an enum or a path it maps
+    if (preload.length > 0) {
+        _preloadModules(preload, cwd);
     }
 
     // `tripwire` (the parameter) is, by default, the pre-built dist bundle, resolved once at
@@ -921,7 +927,11 @@ async function _executeBrowserWorkerPuppeteerWatch(parsed: any, target: string):
             try {
                 if (parsed.compile && hasTypeScript) {
                     // Re-resolved each iteration: a file added since the last run may sit outside
-                    // the project, and that is exactly what this reconciliation reports.
+                    // the project, and that is exactly what this reconciliation reports. The
+                    // project's own list is read again too, as only a build drops the one an earlier
+                    // round resolved, and a scope failure comes before any: the tsconfig it was
+                    // mended in went unread, and the round failed the same way.
+                    _invalidateProjectFileNames();
                     _checkTypeCheckScope(iterationFiles, parsed, cwd);
                 }
 

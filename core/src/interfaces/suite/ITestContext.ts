@@ -13,13 +13,15 @@ import { IPromise } from "@nevware21/ts-async";
 import { ITestServer } from "../../server/ITestServer";
 
 /**
- * Test runner context
+ * Test runner context: the `this` of a test or hook. As in Mocha, a suite's tests and hooks share one for the
+ * run, and it inherits from its parent suite's: what a `before` sets on it is there for the suite's tests, its
+ * nested suites and its `after`, while what a nested suite sets is not there for the suite around it.
  * @since 0.2.0
  */
 export interface ITestContext {
 
     /**
-     * Arbitrary properties that can be set on the test context
+     * Arbitrary properties that can be set on the test context, to share between a suite's hooks and tests
      */
     [key: string]: any;
 

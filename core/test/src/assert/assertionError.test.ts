@@ -810,8 +810,9 @@ describe("Property mutation and orgValues tracking", () => {
 });
 
 /**
- * Each error class still takes the type of its properties with each `new`, as it did in 0.1.8: a file that
- * gave one no longer compiled, which the type-check this suite runs with would report.
+ * Each error class still takes the type of its properties with each `new`, and with each call without
+ * one, as it did in 0.1.8: a file that gave one no longer compiled, which the type-check this suite runs
+ * with would report.
  */
 describe("the type argument of each error class", () => {
     interface ICustomProps {
@@ -843,5 +844,21 @@ describe("the type argument of each error class", () => {
 
         assert.equal(expected, 4);
         assert.ok(caused instanceof AssertionFatal);
+    });
+
+    it("types the properties of each one called without new, with or without an inner error", () => {
+        const error = AssertionError<ICustomProps>("Test error", { expected: 1, actual: 2 });
+        const errorCaused = AssertionError<ICustomProps>("Test error", new Error("Cause"), { expected: 3, actual: 4 });
+        const failure = AssertionFailure<ICustomProps>("Test failure", { expected: 5, actual: 6 });
+        const failureCaused = AssertionFailure<ICustomProps>("Test failure", new Error("Cause"), { expected: 7, actual: 8 });
+        const fatal = AssertionFatal<ICustomProps>("Test fatal", { expected: 9, actual: 10 });
+        const fatalCaused = AssertionFatal<ICustomProps>("Test fatal", new Error("Cause"), { expected: 11, actual: 12 });
+        const expected: number = error.props.expected + errorCaused.props.expected + failure.props.expected +
+            failureCaused.props.expected + fatal.props.expected + fatalCaused.props.expected;
+
+        assert.equal(expected, 36);
+        assert.ok(error instanceof AssertionError);
+        assert.ok(failureCaused instanceof AssertionFailure);
+        assert.ok(fatal instanceof AssertionFatal);
     });
 });
