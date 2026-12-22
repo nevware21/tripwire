@@ -8,6 +8,7 @@
 
 import * as tripwire from "@nevware21/tripwire";
 import { assert } from "@nevware21/tripwire";
+import { RUNNING_NAME, SIGNAL_ALIVE, SIGNAL_LEFT, SIGNAL_NAME } from "../../../src/shared/liveness";
 import { installDefineRegistry } from "../../../src/shared/moduleLoader";
 import { uxDom } from "../support/uxDom";
 
@@ -28,12 +29,23 @@ describe("ux frame mode", function () {
     const g = globalThis as any;
     const saved: { [name: string]: any } = {};
     let posted: any[];
+    // The origin each message in posted was sent to, kept apart so that no message's own fields hide it
+    let postedTo: string[];
     let listeners: { [type: string]: (evt: any) => void };
     let frameWindow: any;
     // What the stopped suite ran, and how many more of its runs ask to stop
     let cleanedUp: string[] = [];
     let stopsLeft = 0;
+    // The pagehide events the leaving test gives the frame, as its browser would on a reload or a link
+    let leaveEvents: any[] = [];
     let orgConsole: { [level: string]: any };
+
+    const ORIGIN = "http://localhost:4321";
+
+    // A message from the runner's page: the frame's parent, on the frame's own origin
+    function send(data: any, from?: { source?: any, origin?: string }): void {
+        listeners.message({ data: data, source: from && "source" in from ? from.source : frameWindow.parent, origin: from && from.origin || ORIGIN });
+    }
 
     const PAYLOAD = {
         tripwireModuleId: "/tripwire",
@@ -83,7 +95,7 @@ describe("ux frame mode", function () {
                 tw.it("asks to stop", () => {
                     if (stopsLeft > 0) {
                         stopsLeft--;
-                        listeners.message({ data: { kind: "stop" } });
+                        send({ kind: "stop" });
                     }
                 });
                 tw.it("runs unless stopped", () => {
@@ -91,9 +103,39 @@ describe("ux frame mode", function () {
                 });
             });
         });
+        win.__tripwireDefine__("/test/leaves", (require: any) => {
+            const tw = require("/tripwire");
+            tw.describe("leaving", () => {
+                tw.it("follows a link", () => {
+                    leaveEvents.forEach((evt) => listeners.pagehide(evt));
+                });
+            });
+        });
+        // Its second test starts more than a second after the run did, the most the CLI waits to hear of it
+        win.__tripwireDefine__("/test/slow", (require: any) => {
+            const tw = require("/tripwire");
+            tw.describe("slow", () => {
+                tw.it("takes over a second", () => new Promise<void>((resolve) => setTimeout(resolve, 1100)));
+                tw.it("starts after it", () => {
+                    tw.assert.ok(true);
+                });
+            });
+        });
         win.__tripwireDefine__("/src/extra", (_require: any, module: any) => {
             module.exports = "loaded for coverage";
         });
+    }
+
+    // Lets every timer, and the work it queues, run: a run the frame starts posts its events as microtasks,
+    // and its runDone from a 0ms timer, so one that had started would have posted them by now
+    async function settle(): Promise<void> {
+        for (let round = 0; round < 3; round++) {
+            for (let lp = 0; lp < 10; lp++) {
+                await new Promise((resolve) => setImmediate(resolve));
+            }
+
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
     }
 
     async function waitFor(kind: string): Promise<any> {
@@ -130,20 +172,28 @@ describe("ux frame mode", function () {
 
     beforeEach(() => {
         posted = [];
+        postedTo = [];
         listeners = {};
-        [ "window", "fetch", "location" ].forEach((name) => {
+        leaveEvents = [];
+        // The CLI's binding is only there for the tests that give it
+        [ "window", "fetch", "location", SIGNAL_NAME ].forEach((name) => {
             saved[name] = g[name];
         });
 
         frameWindow = {
-            parent: { postMessage: (msg: any, origin: string) => posted.push(Object.assign({ origin: origin }, msg)) },
+            parent: {
+                postMessage: (msg: any, origin: string) => {
+                    posted.push(msg);
+                    postedTo.push(origin);
+                }
+            },
             addEventListener: (type: string, fn: (evt: any) => void) => {
                 listeners[type] = fn;
             }
         };
         defineModules(frameWindow);
         g.window = frameWindow;
-        g.location = { href: "http://localhost:4321/__tripwire__/test-frame" };
+        g.location = { href: ORIGIN + "/__tripwire__/test-frame", origin: ORIGIN };
 
         // The frame sends the console to the page for good
         orgConsole = { log: console.log, info: console.info, warn: console.warn, error: console.error };
@@ -167,7 +217,7 @@ describe("ux frame mode", function () {
 
         const ready = posted[0];
         assert.equal(ready.kind, "ready");
-        assert.equal(ready.origin, "*");
+        assert.equal(postedTo[0], "/", "to the runner's page alone, on the frame's own origin");
         assert.includes(JSON.stringify(ready.discovery), "frame suite");
         assert.includes(JSON.stringify(ready.discovery), "fails");
         assert.isFunction(listeners.message);
@@ -177,7 +227,7 @@ describe("ux frame mode", function () {
         await initialize(PAYLOAD);
         frameWindow.__coverage__ = { "a.js": {} };
 
-        listeners.message({ data: { kind: "run", selection: {} } });
+        send({ kind: "run", selection: {} });
         const done = await waitFor("runDone");
 
         assert.equal(done.summary.total, 2);
@@ -204,7 +254,7 @@ describe("ux frame mode", function () {
     it("sends the reporter's console output to the page", async () => {
         await initialize(Object.assign({}, PAYLOAD, { settings: { reporter: [ "spec" ], slow: 10, trace: true } }));
 
-        listeners.message({ data: { kind: "run" } });
+        send({ kind: "run" });
         await waitFor("runDone");
 
         const logged = posted.filter((msg) => msg.kind === "log").map((msg) => msg.message).join("\n");
@@ -214,7 +264,7 @@ describe("ux frame mode", function () {
     it("runs only the selected test", async () => {
         await initialize(PAYLOAD);
 
-        listeners.message({ data: { kind: "run", selection: { testTitle: "frame suite > passes" } } });
+        send({ kind: "run", selection: { testTitle: "frame suite > passes" } });
         const done = await waitFor("runDone");
 
         assert.equal(done.summary.passed, 1);
@@ -224,7 +274,7 @@ describe("ux frame mode", function () {
     it("stops at the first failure with bail", async () => {
         await initialize(Object.assign({}, PAYLOAD, { entryIds: [ "/test/failFirst" ], settings: { reporter: [ "dot" ], bail: true } }));
 
-        listeners.message({ data: { kind: "run" } });
+        send({ kind: "run" });
         const done = await waitFor("runDone");
 
         assert.equal(done.summary.failed, 1);
@@ -236,7 +286,7 @@ describe("ux frame mode", function () {
         stopsLeft = 1;
         await initialize(Object.assign({}, PAYLOAD, { entryIds: [ "/test/stopper" ] }));
 
-        listeners.message({ data: { kind: "run" } });
+        send({ kind: "run" });
         const done = await waitFor("runDone");
 
         assert.deepEqual(cleanedUp, [ "afterEach", "after" ], "the after hooks ran; the test after the Stop did not");
@@ -247,7 +297,7 @@ describe("ux frame mode", function () {
         // Run Again, in the same frame: the Stop was the last run's alone
         posted = [];
         cleanedUp = [];
-        listeners.message({ data: { kind: "run" } });
+        send({ kind: "run" });
         const again = await waitFor("runDone");
 
         assert.deepEqual(cleanedUp, [ "afterEach", "ran", "afterEach", "after" ]);
@@ -259,8 +309,8 @@ describe("ux frame mode", function () {
     it("stops a run the page asks it to stop", async () => {
         await initialize(PAYLOAD);
 
-        listeners.message({ data: { kind: "run" } });
-        listeners.message({ data: { kind: "stop" } });
+        send({ kind: "run" });
+        send({ kind: "stop" });
         const done = await waitFor("runDone");
 
         assert.equal(done.summary.passed, 0, "nothing ran once stopped");
@@ -269,10 +319,26 @@ describe("ux frame mode", function () {
     it("ignores a message that is not for it", async () => {
         await initialize(PAYLOAD);
 
-        listeners.message({ data: null });
-        listeners.message({ data: { other: true } });
+        send(null);
+        send({ other: true });
 
         assert.deepEqual(posted.map((msg) => msg.kind), [ "ready" ]);
+    });
+
+    it("runs for the runner's page alone: its parent, on its own origin", async () => {
+        await initialize(PAYLOAD);
+
+        // Another site's page that framed it, a window it opened, or no window at all
+        send({ kind: "run" }, { origin: "https://attacker.example" });
+        send({ kind: "run" }, { source: { postMessage: () => {} } });
+        send({ kind: "run" }, { source: null });
+        await settle();
+        assert.deepEqual(posted.map((msg) => msg.kind), [ "ready" ], "nothing ran, and nothing more was sent");
+
+        send({ kind: "run" });
+        const done = await waitFor("runDone");
+        assert.equal(done.summary.total, 2, "the runner's page is heard");
+        assert.deepEqual(postedTo.filter((to) => to !== "/"), [], "everything went to its own origin alone");
     });
 
     it("reports a payload it cannot fetch", async () => {
@@ -291,8 +357,60 @@ describe("ux frame mode", function () {
         delete frameWindow.__tripwireModuleLoadErrors__;
         await initialize(PAYLOAD);
         frameWindow.__tripwireModuleLoadErrors__ = [ "/test/late.js" ];
-        listeners.message({ data: { kind: "run" } });
+        send({ kind: "run" });
 
         assert.includes((await waitFor("runError")).error, "Failed to load 1 module script(s): /test/late.js");
+    });
+
+    it("logs an error thrown once the run is over, as a timer the tests left would, with where it was thrown", async () => {
+        await initialize(PAYLOAD);
+        send({ kind: "run" });
+        await waitFor("runDone");
+
+        const handled = frameWindow.onerror("Uncaught Error: left by a timer", ORIGIN + "/test/a.js", 3, 5, undefined);
+
+        // The reporter's failures are logged as errors too
+        const logged = posted.filter((msg) => msg.kind === "log" && msg.level === "error" && msg.message.indexOf("nothing caught") !== -1).map((msg) => msg.message);
+        assert.equal(logged.length, 1);
+        assert.includes(logged[0], "An error was thrown that nothing caught, while no test was running: Error: left by a timer");
+        assert.includes(logged[0], "/test/a.js:3:5");
+        assert.isFalse(handled, "and the browser logs it too, as it is no test's");
+    });
+
+    it("tells the runner's page which test was running when the tests' page was left", async () => {
+        // One a test made up is no page being left, and the page has already heard of the run's end
+        leaveEvents = [ { isTrusted: false }, { isTrusted: true } ];
+        await initialize(Object.assign({}, PAYLOAD, { entryIds: [ "/test/leaves" ] }));
+        send({ kind: "run" });
+        await waitFor("runDone");
+        listeners.pagehide({ isTrusted: true });
+
+        const errors = posted.filter((msg) => msg.kind === "runError").map((msg) => msg.error);
+        assert.deepEqual(errors, [ "The tests' page was reloaded, or left for another, while this was running: leaving > follows a link" ]);
+    });
+
+    it("tells the CLI which test was running when the tests' page was left, rather than the runner's page", async () => {
+        const sent: string[] = [];
+        g[SIGNAL_NAME] = (signal: string) => sent.push(signal);
+        leaveEvents = [ { isTrusted: true } ];
+        await initialize(Object.assign({}, PAYLOAD, { entryIds: [ "/test/leaves" ] }));
+        send({ kind: "run" });
+        await waitFor("runDone");
+
+        // A page the client tests loaded goes on saying it is alive
+        assert.deepEqual(sent.filter((signal) => signal !== SIGNAL_ALIVE), [ SIGNAL_LEFT + "leaving > follows a link" ]);
+        assert.equal(posted.filter((msg) => msg.kind === "runError").length, 0, "the CLI reports it");
+    });
+
+    it("tells the CLI it is alive when a test starts more than a second after it last did", async () => {
+        // With what was running as each was sent: a page the client tests loaded goes on saying it is alive
+        const sent: string[] = [];
+        g[SIGNAL_NAME] = (signal: string) => sent.push(signal + " during " + (frameWindow[RUNNING_NAME] ? frameWindow[RUNNING_NAME]() : ""));
+        await initialize(Object.assign({}, PAYLOAD, { entryIds: [ "/test/slow" ] }));
+        send({ kind: "run" });
+        const done = await waitFor("runDone");
+
+        assert.equal(done.summary.passed, 2);
+        assert.equal(sent.filter((entry) => entry === SIGNAL_ALIVE + " during slow > starts after it").length, 1, "as the second test started: " + JSON.stringify(sent));
     });
 });

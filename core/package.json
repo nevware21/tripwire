@@ -59,8 +59,8 @@
         "tripwire": "node ./bin/tripwire.js",
         "package": "rollup -c rollup.config.js --bundleConfigAsCjs",
         "test": "grunt tripwire-test && npm run test:node && npm run test:browser && npm run test:worker && npm run coverage:report",
-        "test:node": "nyc --cache node ./bin/tripwire.js --type-check -p ./test/tsconfig.test.json \"./test/src/!(browser|worker)/**/*.test.ts\" -- --trace-uncaught && node ./bin/tripwire.js coverage-report",
-        "test:nodesrc": "cross-env TRIPWIRE_PREFER_SOURCE=1 nyc --cache node ./bin/tripwire.js --type-check -p ./test/tsconfig.test.json \"./test/src/!(browser|worker)/**/*.test.ts\" -- --trace-uncaught && node ./bin/tripwire.js coverage-report",
+        "test:node": "nyc --cache node ./bin/tripwire.js --type-check -p ./test/tsconfig.test.json \"./test/src/!(browser|worker)/**/*.test.ts\" && node ./bin/tripwire.js coverage-report",
+        "test:nodesrc": "cross-env TRIPWIRE_PREFER_SOURCE=1 nyc --cache node ./bin/tripwire.js --type-check -p ./test/tsconfig.test.json \"./test/src/!(browser|worker)/**/*.test.ts\" && node ./bin/tripwire.js coverage-report",
         "test:browser": "node ./bin/tripwire.js --target browser --coverage --type-check -p ./test/tsconfig.test.json \"./test/src/!(node|worker)/**/*.test.ts\"",
         "test:worker": "node ./bin/tripwire.js --target worker --coverage --type-check -p ./test/tsconfig.test.json \"./test/src/!(node|browser)/**/*.test.ts\"",
         "debug:browser": "node ./bin/tripwire.js --target browser --browser-launch open --source-maps --show-files --type-check -p ./test/tsconfig.test.json \"./test/src/!(node|worker)/**/*.test.ts\"",
@@ -95,7 +95,7 @@
     "dependencies": {
         "@nevware21/chromacon": ">= 0.1.4 < 2.x",
         "@nevware21/ts-async": ">= 0.7.0 < 2.x",
-        "@nevware21/ts-utils": ">= 0.20.1 < 2.x"
+        "@nevware21/ts-utils": ">= 0.21.1 < 2.x"
     },
     "peerDependencies": {
         "puppeteer": ">= 20.0.0",

@@ -6,7 +6,10 @@
  * Licensed under the MIT license.
  */
 
-import { arrAppend, arrForEach, arrIndexOf, arrSlice, fnCall, getDeferred, getKnownSymbol, getLazy, isPromiseLike, isUndefined, ITimerHandler, scheduleTimeout, WellKnownSymbols } from "@nevware21/ts-utils";
+import {
+    arrAppend, arrEvery, arrFilter, arrForEach, arrIndexOf, arrMap, arrReverse, arrSlice, arrSome, asString, fnCall, getDeferred, getKnownSymbol, getLazy, isError, isNumber, isObject, isPromiseLike, isUndefined,
+    ITimerHandler, objDefine, objKeys, scheduleTimeoutWith, WellKnownSymbols
+} from "@nevware21/ts-utils";
 import { arrForEachAsync, createPromise, createResolvedPromise, createSyncPromise, doAwait, doWhileAsync, IPromise } from "@nevware21/ts-async";
 import { ITestCase } from "../interfaces/suite/ITestCase";
 import { ITestSuite } from "./interfaces/ITestSuite";
@@ -31,6 +34,7 @@ import { IConfigHost } from "../interfaces/IConfigHost";
 import { ITestFilter } from "./interfaces/ITestFilter";
 import { IRemovable } from "../interfaces/IRemovable";
 import { _noOpFn } from "../internal/_noOp";
+import { suiteNow, suiteTimers } from "../internal/_runnerClock";
 import { _ITestRunContext, ITestRunContext } from "../interfaces/runner/ITestRunContext";
 import { IListenerEndContext } from "../interfaces/IListenerEndContext";
 import { createOnlyFilter } from "./filters/onlyFilter";
@@ -78,6 +82,15 @@ interface IExecMetricsInfo {
     group?: string;
     suitePath?: string;
     testId?: string;
+}
+
+/**
+ * What a function being executed is: the test whose body it is, or the hook, with the suite it belongs to.
+ */
+interface IExecOwner {
+    suite: ITestSuite;
+    test?: ITestCase;
+    hook?: IHookDefinition;
 }
 
 interface IMetricScopeToken {
@@ -284,8 +297,8 @@ function _createTraceCompression(trace: IRunnerMetricTrace[]): { totalEvents: nu
         }
     }
 
-    const patternList = Object.keys(patterns).map((key) => patterns[key]);
-    const repeatedSignatures = patternList.filter((item) => item.count > 1).length;
+    const patternList = arrMap(objKeys(patterns), (key) => patterns[key]);
+    const repeatedSignatures = arrFilter(patternList, (item) => item.count > 1).length;
     patternList.sort((a, b) => {
         if (b.count === a.count) {
             return b.maxRunLength - a.maxRunLength;
@@ -300,18 +313,18 @@ function _createTraceCompression(trace: IRunnerMetricTrace[]): { totalEvents: nu
         repeatedSignatures: repeatedSignatures,
         compressedRuns: compressedRuns,
         compressionRatio: totalEvents > 0 ? (compressedRuns / totalEvents) : 1,
-        topPatterns: patternList.slice(0, _METRIC_TOP_N)
+        topPatterns: arrSlice(patternList, 0, _METRIC_TOP_N)
     };
 }
 
 function _getCriticalPathDuration(metrics: IRunnerMetricsState): number {
-    if (typeof metrics.runDuration === "number") {
+    if (isNumber(metrics.runDuration)) {
         return metrics.runDuration;
     }
 
     let maxDuration = 0;
     arrForEach(metrics.trace, (item) => {
-        if (item.event === "end" && typeof item.duration === "number" && item.duration > maxDuration) {
+        if (item.event === "end" && isNumber(item.duration) && item.duration > maxDuration) {
             maxDuration = item.duration;
         }
     });
@@ -331,7 +344,7 @@ function _cloneRunnerMetrics(metrics: IRunnerMetricsState): IRunnerMetrics {
     let hotspots: IRunnerTimeoutHotspot[] = [];
 
     if (full) {
-        perTestWaitRatios = Object.keys(metrics._testWaitStats).map((key) => {
+        perTestWaitRatios = arrMap(objKeys(metrics._testWaitStats), (key) => {
             const item = metrics._testWaitStats[key];
             const totalActiveTime = item.totalExecutionTime - item.totalWaitTime;
             const waitRatio = item.totalExecutionTime > 0 ? (item.totalWaitTime / item.totalExecutionTime) : 0;
@@ -352,12 +365,11 @@ function _cloneRunnerMetrics(metrics: IRunnerMetricsState): IRunnerMetrics {
 
         perTestWaitRatios.sort((a, b) => b.waitRatio - a.waitRatio);
 
-        byDuration = arrSlice(metrics._executionSamples).sort((a, b) => b.duration - a.duration).slice(0, _METRIC_TOP_N);
-        byWaitTime = arrSlice(metrics._executionSamples).sort((a, b) => b.waitTime - a.waitTime).slice(0, _METRIC_TOP_N);
+        byDuration = arrSlice(arrSlice(metrics._executionSamples).sort((a, b) => b.duration - a.duration), 0, _METRIC_TOP_N);
+        byWaitTime = arrSlice(arrSlice(metrics._executionSamples).sort((a, b) => b.waitTime - a.waitTime), 0, _METRIC_TOP_N);
 
-        retryTests = Object.keys(metrics._retryByTest).map((key) => metrics._retryByTest[key]).sort((a, b) => b.retries - a.retries);
-        hotspots = Object.keys(metrics._timeoutHotspots).map((key) => metrics._timeoutHotspots[key])
-            .filter((item) => item.timedOut > 0)
+        retryTests = arrMap(objKeys(metrics._retryByTest), (key) => metrics._retryByTest[key]).sort((a, b) => b.retries - a.retries);
+        hotspots = arrFilter(arrMap(objKeys(metrics._timeoutHotspots), (key) => metrics._timeoutHotspots[key]), (item) => item.timedOut > 0)
             .sort((a, b) => b.timedOut - a.timedOut);
     }
 
@@ -510,7 +522,7 @@ function _getSuitePath(suite?: ITestSuite): string {
         current = current.parent;
     }
 
-    parts.reverse();
+    arrReverse(parts);
     return parts.join(" > ");
 }
 
@@ -532,7 +544,7 @@ function _startMetricScope(runContext: ITestRunContext, type: RunnerMetricType, 
         }
     }
 
-    const now = Date.now();
+    const now = suiteNow();
     const order = ++metrics._order;
 
     if (_canTrace(metrics)) {
@@ -561,7 +573,7 @@ function _endMetricScope(runContext: ITestRunContext, token: IMetricScopeToken |
         return;
     }
 
-    const now = Date.now();
+    const now = suiteNow();
     const duration = now - token.startTime;
     const depth = metrics.currentStackDepth;
     const order = ++metrics._order;
@@ -735,17 +747,17 @@ function _recordFunctionMetrics(runContext: ITestRunContext, metricInfo: IExecMe
 function _getDefaultTimeout(runContext: ITestRunContext): number {
     let timeout = runContext.cfg && runContext.cfg.opts && runContext.cfg.opts.v ? runContext.cfg.opts.v.timeout : undefined;
 
-    return typeof timeout === "number" ? timeout : 2000;
+    return isNumber(timeout) ? timeout : 2000;
 }
 
 function _getExecutionTimeout(runContext: ITestRunContext, suite?: ITestSuite, test?: ITestCase): number {
-    if (test && typeof test.timeout === "number") {
+    if (test && isNumber(test.timeout)) {
         return test.timeout;
     }
 
     let s: ITestSuite | undefined = suite;
     while (s) {
-        if (typeof s.timeout === "number") {
+        if (isNumber(s.timeout)) {
             return s.timeout;
         }
         s = s.parent;
@@ -756,15 +768,15 @@ function _getExecutionTimeout(runContext: ITestRunContext, suite?: ITestSuite, t
 
 function _getExecutionSlow(runContext: ITestRunContext, suite?: ITestSuite, test?: ITestCase): number {
     const cfgSlow = runContext.cfg && runContext.cfg.opts && runContext.cfg.opts.v ? runContext.cfg.opts.v.slow : undefined;
-    const defaultSlow = typeof cfgSlow === "number" ? cfgSlow : 75;
+    const defaultSlow = isNumber(cfgSlow) ? cfgSlow : 75;
 
-    if (test && typeof test.slow === "number") {
+    if (test && isNumber(test.slow)) {
         return test.slow;
     }
 
     let s: ITestSuite | undefined = suite;
     while (s) {
-        if (typeof s.slow === "number") {
+        if (isNumber(s.slow)) {
             return s.slow;
         }
         s = s.parent;
@@ -775,15 +787,15 @@ function _getExecutionSlow(runContext: ITestRunContext, suite?: ITestSuite, test
 
 function _getExecutionRetries(runContext: ITestRunContext, suite?: ITestSuite, test?: ITestCase): number {
     const cfgRetries = runContext.cfg && runContext.cfg.opts && runContext.cfg.opts.v ? (runContext.cfg.opts.v as any).retries : undefined;
-    const defaultRetries = typeof cfgRetries === "number" ? cfgRetries : 0;
+    const defaultRetries = isNumber(cfgRetries) ? cfgRetries : 0;
 
-    if (test && typeof test.retries === "number") {
+    if (test && isNumber(test.retries)) {
         return test.retries;
     }
 
     let s: ITestSuite | undefined = suite;
     while (s) {
-        if (typeof s.retries === "number") {
+        if (isNumber(s.retries)) {
             return s.retries;
         }
         s = s.parent;
@@ -797,9 +809,9 @@ function _getExecutionRetries(runContext: ITestRunContext, suite?: ITestSuite, t
  * @internal
  */
 function _createTestExecutionContext(defaultTimeout?: number, defaultSlow?: number, defaultRetries?: number): ITestContext {
-    let testTimeout = typeof defaultTimeout === "number" ? defaultTimeout : 2000;
-    let slowThreshold = typeof defaultSlow === "number" ? defaultSlow : 75;
-    let retryCount = typeof defaultRetries === "number" ? defaultRetries : 0;
+    let testTimeout = isNumber(defaultTimeout) ? defaultTimeout : 2000;
+    let slowThreshold = isNumber(defaultSlow) ? defaultSlow : 75;
+    let retryCount = isNumber(defaultRetries) ? defaultRetries : 0;
 
     let context: ITestContext = {
         [_hasInstanceSymbol.v]: () => false,
@@ -836,10 +848,87 @@ function _createTestExecutionContext(defaultTimeout?: number, defaultSlow?: numb
 }
 
 /**
+ * The error a test or hook fails with for what it threw, or rejected with: that value itself, unless it is
+ * one, such as undefined, that a failure is not told apart from a pass by. `throw null` is a failure too.
+ * @internal
+ */
+function _thrownError(error: any, how: string): Error {
+    if (!error) {
+        const value = error === "" ? "an empty string" : asString(error);
+        const theError = new Error(how + " " + value + ", rather than an Error");
+
+        // Its stack would name the runner alone
+        theError.stack = "Error: " + theError.message;
+        error = theError;
+    }
+
+    return error;
+}
+
+/**
+ * The text of something thrown: an error's message, or the value as text. Never throws.
+ * @internal
+ */
+function _thrownText(error: any): string {
+    try {
+        return asString((error && error.message) || error);
+    } catch (e) {
+        // Object.create(null), or a toString that throws
+        return "a value with no text of its own";
+    }
+}
+
+/**
+ * The error for a value nothing caught: an Error is marked as uncaught, as Mocha marks it, which the
+ * reporters show; any other value is wrapped in one, so that the failure says what it was.
+ * @internal
+ */
+function _uncaughtError(error: any): Error {
+    let theError = error;
+    if (!isError(error) && !(isObject(error) && (error as any).message)) {
+        theError = new Error(_thrownText(error) + " was thrown, rather than an Error");
+        theError.stack = "Error: " + theError.message;
+    }
+
+    try {
+        objDefine(theError, "uncaught" as any, { v: true, e: false, w: true });
+    } catch (e) {
+        // Frozen: reported as it is
+    }
+
+    return theError;
+}
+
+/**
+ * Names a test or hook with its suites, for an error reported after it.
+ * @internal
+ */
+function _ownerTitle(owner: IExecOwner): string {
+    // The suites the tests declared: the root one, which holds them all, has no name of its own
+    const parts: string[] = [];
+    let current: ITestSuite | undefined = owner.suite;
+    while (current) {
+        if (current.parent && current.description) {
+            parts.unshift(current.description);
+        }
+
+        current = current.parent;
+    }
+
+    if (owner.hook) {
+        const name = owner.hook.name ? "the hook \"" + owner.hook.name + "\"" : "a hook";
+        return parts.length ? name + " of " + parts.join(" > ") : name;
+    }
+
+    parts.push((owner.test && (owner.test.description || owner.test.id)) || "(unnamed test)");
+    return parts.join(" > ");
+}
+
+/**
  * Execute a hook or test function
  * @internal
  */
-function _executeFunctionWithResult<R>(fn: HookFunction, runContext: ITestRunContext, metricInfo?: IExecMetricsInfo): IExecResp<R> | IPromise<IExecResp<R>> {
+function _executeFunctionWithResult<R>(fn: HookFunction, runContext: ITestRunContext, owner: IExecOwner, metricInfo?: IExecMetricsInfo): IExecResp<R> | IPromise<IExecResp<R>> {
     let timeoutHdlr: ITimerHandler | null = null;
     let completed = false;
     let theContext = runContext.context || _createTestExecutionContext(_getDefaultTimeout(runContext));
@@ -860,14 +949,14 @@ function _executeFunctionWithResult<R>(fn: HookFunction, runContext: ITestRunCon
         return metrics.stackNestedDepth > metrics.currentStackDepth ? metrics.stackNestedDepth : metrics.currentStackDepth;
     })();
     const metricScope = _startMetricScope(runContext, metricInfo ? metricInfo.type : "test-body", metricInfo && metricInfo.name ? metricInfo.name : "anonymous");
-    const startTime = metricScope ? metricScope.startTime : Date.now();
+    const startTime = metricScope ? metricScope.startTime : suiteNow();
 
     function _finalizeMetrics(resp: IExecResp<R>): void {
         if (metricsFinalized) {
             return;
         }
 
-        const endTime = Date.now();
+        const endTime = suiteNow();
         if (callReturnTime < 0) {
             callReturnTime = endTime;
         }
@@ -944,7 +1033,7 @@ function _executeFunctionWithResult<R>(fn: HookFunction, runContext: ITestRunCon
     function _startTimeout(delay: number): void {
         _cancelTimeout();
 
-        timeoutHdlr = scheduleTimeout(() => {
+        timeoutHdlr = scheduleTimeoutWith(suiteTimers, () => {
             if (!completed) {
                 _complete(_timeoutResp());
             }
@@ -967,7 +1056,7 @@ function _executeFunctionWithResult<R>(fn: HookFunction, runContext: ITestRunCon
             return;
         }
 
-        const remaining = timeout - (Date.now() - startTime);
+        const remaining = timeout - (suiteNow() - startTime);
         _startTimeout(remaining > 0 ? remaining : 0);
     }
 
@@ -1041,13 +1130,27 @@ function _executeFunctionWithResult<R>(fn: HookFunction, runContext: ITestRunCon
         return theContext;
     }
 
+    (runContext as _ITestRunContext)._active = {
+        suite: owner.suite,
+        test: owner.test,
+        hook: owner.hook,
+        fail: (error: any) => {
+            if (completed) {
+                return false;
+            }
+
+            _useAsyncDepthScope(runContext, () => _complete({ err: error }), inheritedAsyncDepth);
+            return true;
+        }
+    };
+
     try {
         theContext.timeout = _timeout as IGetSetChainableFn<ITestContext, number>;
         theContext.slow = _slow as IGetSetChainableFn<ITestContext, number>;
 
         const useDone = fn.length > 0;
         const result = useDone ? fnCall(fn, theContext, done) : fnCall(fn, theContext);
-        callReturnTime = Date.now();
+        callReturnTime = suiteNow();
 
         if (isPromiseLike(result)) {
             asyncExecution = true;
@@ -1067,7 +1170,7 @@ function _executeFunctionWithResult<R>(fn: HookFunction, runContext: ITestRunCon
                 }, inheritedAsyncDepth);
             }, (error: any) => {
                 return _useAsyncDepthScope(runContext, () => {
-                    return _complete({ err: error as Error });
+                    return _complete({ err: _thrownError(error, "The promise was rejected with") });
                 }, inheritedAsyncDepth);
             });
 
@@ -1087,8 +1190,8 @@ function _executeFunctionWithResult<R>(fn: HookFunction, runContext: ITestRunCon
 
         return _asyncCompletion();
     } catch (error) {
-        callReturnTime = Date.now();
-        return _complete({ err: error as Error });
+        callReturnTime = suiteNow();
+        return _complete({ err: _thrownError(error, "The function threw") });
     }
 }
 
@@ -1131,25 +1234,13 @@ function _sameHooks(current: IHookDefinition[] | undefined, snapshot: IHookDefin
         return false;
     }
 
-    for (let idx = 0; idx < len; idx++) {
-        if (current[idx] !== snapshot[idx]) {
-            return false;
-        }
-    }
-
-    return true;
+    return arrEvery(snapshot, (hook, idx) => current[idx] === hook);
 }
 
 function _isHookChainCurrent(entry: IHookChain): boolean {
-    const chain = entry.chain;
-    for (let idx = 0; idx < chain.length; idx++) {
-        const theSuite = chain[idx];
-        if (!_sameHooks(theSuite.beforeEachHooks, entry.beforeSnap[idx]) || !_sameHooks(theSuite.afterEachHooks, entry.afterSnap[idx])) {
-            return false;
-        }
-    }
-
-    return true;
+    return arrEvery(entry.chain, (theSuite, idx) => {
+        return _sameHooks(theSuite.beforeEachHooks, entry.beforeSnap[idx]) && _sameHooks(theSuite.afterEachHooks, entry.afterSnap[idx]);
+    });
 }
 
 function _buildHookChain(suite: ITestSuite): IHookChain {
@@ -1274,7 +1365,7 @@ function _recordHookFailure(runContext: ITestRunContext, hook: IHookDefinition, 
         timedOut: timedOut || undefined,
         // Captured as plain strings rather than the Error itself: the browser/worker targets
         // return this summary to the CLI over postMessage.
-        message: (err && err.message) ? err.message : (timedOut ? "Hook timed out" : "Hook failed"),
+        message: err ? _thrownText(err) : "Hook timed out",
         stack: err && err.stack ? err.stack : undefined
     });
 }
@@ -1340,15 +1431,15 @@ function _runHooksWithResult(hooks: IHookDefinition[], suite: ITestSuite, runCon
             return -1;
         }
 
-        const hookStartTime = Date.now();
-        return doAwait(_executeFunctionWithResult(hook.fn, runContext, {
+        const hookStartTime = suiteNow();
+        return doAwait(_executeFunctionWithResult(hook.fn, runContext, { suite: suite, test: currentTest, hook: hook }, {
             type: "hook",
             name: hook.name || "hook",
             group: hookGroup,
             suitePath: _metricSuitePath(runContext, suite),
             testId: currentTest && currentTest.id ? currentTest.id : undefined
         }), (resp) => {
-            const hookEndTime = Date.now();
+            const hookEndTime = suiteNow();
 
             // Recorded *before* the Hook end event is notified, not after: a listener may abort
             // from that event, and an abort short-circuits straight out of this callback -- which
@@ -1476,7 +1567,7 @@ function _completeTestAttempt(state: ITestAttemptState): void {
         if ((state.runContext.cfg as any)._activeTestResult === state.testResult) {
             (state.runContext.cfg as any)._activeTestResult = null;
         }
-        state.testResult.endTime = Date.now();
+        state.testResult.endTime = suiteNow();
         state.testResult.duration = state.testResult.endTime - state.attemptStartTime;
         state.onComplete(state.testResult);
     }
@@ -1531,7 +1622,7 @@ function _handleBeforeEachComplete(state: ITestAttemptState, resp: IExecResp<IHo
         return;
     }
 
-    doAwait(_executeFunctionWithResult(state.test.fn as HookFunction, state.runContext, {
+    doAwait(_executeFunctionWithResult(state.test.fn as HookFunction, state.runContext, { suite: state.suite, test: state.test }, {
         type: "test-body",
         name: state.test.description || state.test.id,
         testId: state.test.id,
@@ -1554,7 +1645,7 @@ function _runSingleTestAttemptAsync(test: ITestCase, suite: ITestSuite, runConte
         suite: suite,
         runContext: runContext,
         testResult: testResult,
-        attemptStartTime: Date.now(),
+        attemptStartTime: suiteNow(),
         completed: false,
         onComplete: onComplete
     };
@@ -1611,14 +1702,20 @@ function _notifyTestDone(runContext: ITestRunContext, suite: ITestSuite, test: I
         end: {
             status: testResult.status as any,
             duration: duration,
-            slow: typeof slowThreshold === "number" && typeof duration === "number" ? duration > slowThreshold : undefined,
+            slow: isNumber(slowThreshold) && isNumber(duration) ? duration > slowThreshold : undefined,
             slowThreshold: slowThreshold,
             error: testResult.error
         }
     }));
 
     if (endResult && endResult.action === eListenerAction.Abort) {
-        _setAborted(testResult, endResult.reason || "Test aborted by listener", new AbortError(endResult.reason || "Test aborted by listener"));
+        const abortReason = endResult.reason || "Test aborted by listener";
+        // A test that failed keeps the error it failed with: the abort only stops the run, as `--bail`
+        // does at that failure, and replacing the error left the result read after the run saying
+        // "aborted" with no word of the failure the listeners were shown. A test that had not failed
+        // gets an AbortError, which is then the only record of why the run stopped there.
+        const failed = testResult.status === TestStatus.Failed || testResult.status === TestStatus.Aborted;
+        _setAborted(testResult, abortReason, failed && testResult.error ? undefined : new AbortError(abortReason));
     }
 
     // Counted once the listeners have answered, so a test a listener aborts from its end event is counted
@@ -1660,7 +1757,7 @@ function _runTestAsync(test: ITestCase, suite: ITestSuite, runContext: ITestRunC
             return createResolvedPromise(testResult);
         }
 
-        testResult.startTime = Date.now();
+        testResult.startTime = suiteNow();
 
         // `it.skip`/`xit`: unlike a filtered-out test this one *is* part of the run and is
         // counted as skipped in the summary, so it has to be reported as such too. Returning
@@ -1768,8 +1865,8 @@ function _runAfterAllHooksWithResult(suite: ITestSuite, runContext: ITestRunCont
  * alone: its suite's tests have all already run and reported, and the *next* suite's teardown has
  * nothing to do with this one's, so the run carries on. This used to `throw`, which unwound every
  * enclosing suite and ended the run silently -- a suite that passed cleanly but failed to tear
- * itself down took every test queued behind it with it, counted but never reported. Turning hook
- * failures into a failed *run* is `--fail-on-hook`'s job, off the summary.
+ * itself down took every test queued behind it with it, counted but never reported. Failing the *run*
+ * on a hook failure is up to whoever reads the summary, as the CLI does (`--fail-on-hook`).
  *
  * A listener abort is the exception, and the supported way to stop early: it marks the suite
  * aborted, which `_runNextSuiteWithResult` propagates so the remaining siblings are reported as
@@ -1889,7 +1986,7 @@ function _runNextTestWithResult(suite: ITestSuite, runContext: ITestRunContext, 
             // (recursively), rather than leaving them at their default Pending status,
             // unreported and counted as results no reporter was ever handed -- see
             // _notifyUnrunTest.
-            _notifyUnrunSuiteBody(suite, runContext, true, abortReason, Date.now(), abortedAtIdx + 1);
+            _notifyUnrunSuiteBody(suite, runContext, true, abortReason, suiteNow(), abortedAtIdx + 1);
         }
 
         return _runNextSuiteWithResult(suite, runContext, aborted ? suite.suites.length : 0);
@@ -1981,7 +2078,7 @@ function _notifyUnrunSuiteBody(suite: ITestSuite, runContext: ITestRunContext, a
  */
 function _notifyUnrunSuiteTree(suite: ITestSuite, runContext: ITestRunContext, aborted: boolean, reason?: string): number {
     const isRootSuite = !suite.parent;
-    const now = Date.now();
+    const now = suiteNow();
     const suiteResult = runContext.suiteResult(suite);
     suiteResult.startTime = now;
     suiteResult.endTime = now;
@@ -2058,7 +2155,7 @@ function _runSuiteAsync(suite: ITestSuite, runContext: ITestRunContext): ISuiteR
         }
 
         return useHost(runContext.cfg, (cfgHost: IConfigHost) => {
-            const suiteStartTime = Date.now();
+            const suiteStartTime = suiteNow();
             suiteResult.startTime = suiteStartTime;
 
             const notifyResult = isRootSuite ? null : _notifyStart(cfgHost, eListenerEvent.Suite, () => ({
@@ -2071,7 +2168,7 @@ function _runSuiteAsync(suite: ITestSuite, runContext: ITestRunContext): ISuiteR
             // leaving the start unmatched (as the skip path used to) hands every reporter a suite
             // it can never finish rendering.
             if (notifyResult && notifyResult.action === eListenerAction.Skip) {
-                const skipNow = Date.now();
+                const skipNow = suiteNow();
                 suiteResult.skipped = true;
                 suiteResult.endTime = skipNow;
                 suiteResult.duration = 0;
@@ -2086,7 +2183,7 @@ function _runSuiteAsync(suite: ITestSuite, runContext: ITestRunContext): ISuiteR
             if (notifyResult && notifyResult.action === eListenerAction.Abort) {
                 suiteResult.aborted = true;
                 suiteResult.reason = notifyResult.reason;
-                const abortNow = Date.now();
+                const abortNow = suiteNow();
                 suiteResult.startTime = abortNow;
                 suiteResult.endTime = abortNow;
                 suiteResult.duration = 0;
@@ -2102,7 +2199,7 @@ function _runSuiteAsync(suite: ITestSuite, runContext: ITestRunContext): ISuiteR
 
             return doAwait(_runHooksWithResult(arrSlice(suite.beforeAllHooks || []), suite, runContext, undefined, "beforeAll"), (beforeResp) => {
                 if (beforeResp.skipped) {
-                    const now = Date.now();
+                    const now = suiteNow();
                     suiteResult.skipped = true;
                     suiteResult.endTime = now;
                     suiteResult.duration = now - suiteStartTime;
@@ -2121,7 +2218,7 @@ function _runSuiteAsync(suite: ITestSuite, runContext: ITestRunContext): ISuiteR
                 }
 
                 if (beforeResp.err || beforeResp.timedOut) {
-                    const now = Date.now();
+                    const now = suiteNow();
                     const isAbort = beforeResp.err instanceof AbortError;
 
                     if (beforeResp.timedOut) {
@@ -2144,8 +2241,8 @@ function _runSuiteAsync(suite: ITestSuite, runContext: ITestRunContext): ISuiteR
                      * this one's, so the run carries on and the hook failure is reported on the
                      * summary. This used to `throw`, which unwound every enclosing suite and
                      * silently ended the run -- tests queued after it were counted but never
-                     * reported, and the run still exited 0. Promoting the failure to a *run*
-                     * failure is `--fail-on-hook`'s job, and it reads the summary, not this.
+                     * reported, and the run still exited 0. Failing the *run* on it is up to whoever
+                     * reads the summary, as the CLI does (`--fail-on-hook`), and not this.
                      *
                      * A listener abort is the one thing that still stops here: it arrives as an
                      * AbortError and propagates through the same `suiteResult.aborted` path an
@@ -2164,7 +2261,7 @@ function _runSuiteAsync(suite: ITestSuite, runContext: ITestRunContext): ISuiteR
                 }
 
                 return doAwait(_runNextTestWithResult(suite, runContext, 0), () => {
-                    const suiteEndTime = Date.now();
+                    const suiteEndTime = suiteNow();
                     suiteResult.endTime = suiteEndTime;
                     suiteResult.duration = suiteEndTime - suiteStartTime;
 
@@ -2233,6 +2330,10 @@ function _getSummary(rootSuite: ITestSuite, runContext: ITestRunContext): IListe
 
     if (runContext.hookFailures && runContext.hookFailures.length > 0) {
         endContext.hookFailures = arrSlice(runContext.hookFailures);
+    }
+
+    if (runContext.uncaughtErrors && runContext.uncaughtErrors.length > 0) {
+        endContext.uncaughtErrors = arrSlice(runContext.uncaughtErrors);
     }
 
     const results: IListenerContext = {
@@ -2323,17 +2424,12 @@ function _countAll(runContext: ITestRunContext): number {
  * @internal
  */
 function _isSuiteFiltered(suite: ITestSuite, runContext: ITestRunContext): boolean {
-    let filtered = false;
-    if (runContext.filters && runContext.filters.length > 0) {
-        arrForEach(runContext.filters, (filter) => {
-            if (filter.canRunSuite && !filter.canRunSuite(suite)) {
-                filtered = true;
-                return -1;
-            }
-        });
+    const filters = runContext.filters;
+    if (!filters || !filters.length) {
+        return false;
     }
 
-    return filtered;
+    return arrSome(filters, (filter) => !!filter.canRunSuite && !filter.canRunSuite(suite));
 }
 
 /**
@@ -2342,17 +2438,12 @@ function _isSuiteFiltered(suite: ITestSuite, runContext: ITestRunContext): boole
  * @internal
  */
 function _isTestFiltered(test: ITestCase, parent: ITestSuite, runContext: ITestRunContext): boolean {
-    let filtered = false;
-    if (runContext.filters && runContext.filters.length > 0) {
-        arrForEach(runContext.filters, (filter) => {
-            if (filter.canRunTest && !filter.canRunTest(test, parent)) {
-                filtered = true;
-                return -1;
-            }
-        });
+    const filters = runContext.filters;
+    if (!filters || !filters.length) {
+        return false;
     }
 
-    return filtered;
+    return arrSome(filters, (filter) => !!filter.canRunTest && !filter.canRunTest(test, parent));
 }
 
 function _canRunSuite(suite: ITestSuite, runContext: ITestRunContext): boolean {
@@ -2468,7 +2559,7 @@ export function createTestRunner(rootSuite: ITestSuite, parentHost?: IConfigHost
             return useHost(_getRunnerHost(), (cfgHost: IConfigHost) => {
                 runContext.cfg = cfgHost;
                 runContext.context = _createTestExecutionContext(_getDefaultTimeout(runContext));
-                runContext.start = Date.now();
+                runContext.start = suiteNow();
                 _resetRunnerMetrics(_metrics, runContext.start);
                 runContext._hookChains = {};
 
@@ -2479,6 +2570,12 @@ export function createTestRunner(rootSuite: ITestSuite, parentHost?: IConfigHost
                 _suiteResults.clear();
                 runContext.hookFailures = undefined;
                 runContext.hookErrors = undefined;
+                runContext._active = undefined;
+                if (!isUndefined(runContext.end)) {
+                    // A previous run's. Those reported before the first run, as the test files loaded, are its own
+                    runContext.uncaughtErrors = undefined;
+                    runContext.end = undefined;
+                }
 
                 const runMetricScope = _startMetricScope(runContext, "run", "run");
 
@@ -2493,7 +2590,7 @@ export function createTestRunner(rootSuite: ITestSuite, parentHost?: IConfigHost
 
                 if (result && (result.action === eListenerAction.Skip || result.action === eListenerAction.Abort)) {
                     return createSyncPromise<void>((resolve) => {
-                        runContext.end = Date.now();
+                        runContext.end = suiteNow();
                         _metrics.endTime = runContext.end;
                         _metrics.runDuration = runContext.end - runContext.start;
                         _metrics.criticalPathDuration = _getCriticalPathDuration(_metrics);
@@ -2513,7 +2610,7 @@ export function createTestRunner(rootSuite: ITestSuite, parentHost?: IConfigHost
                         }
 
                         completed = true;
-                        runContext.end = Date.now();
+                        runContext.end = suiteNow();
                         _metrics.endTime = runContext.end;
                         _metrics.runDuration = runContext.end - runContext.start;
                         _metrics.criticalPathDuration = _getCriticalPathDuration(_metrics);
@@ -2571,6 +2668,10 @@ export function createTestRunner(rootSuite: ITestSuite, parentHost?: IConfigHost
                 results.hookFailures = endValues.hookFailures;
             }
 
+            if (endValues.uncaughtErrors && endValues.uncaughtErrors.length > 0) {
+                results.uncaughtErrors = endValues.uncaughtErrors;
+            }
+
             return results;
         },
 
@@ -2604,6 +2705,22 @@ export function createTestRunner(rootSuite: ITestSuite, parentHost?: IConfigHost
 
         getMetrics(): IRunnerMetrics {
             return _cloneRunnerMetrics(_metrics);
+        },
+
+        uncaughtError(error: any): boolean {
+            const theError = _uncaughtError(error);
+            const active = runContext._active;
+            if (active && active.fail(theError)) {
+                return true;
+            }
+
+            (runContext.uncaughtErrors || (runContext.uncaughtErrors = [])).push({
+                message: _thrownText(theError),
+                stack: theError.stack ? asString(theError.stack) : undefined,
+                after: active ? _ownerTitle(active) : undefined
+            });
+
+            return false;
         }
     };
 

@@ -7,8 +7,8 @@
  */
 
 import {
-    arrIndexOf, isArray, isFunction, isString, objKeys, objHasOwnProperty, isObject, arrForEach, isMap, isSet, isPrimitive,
-    iterForOf, isWeakSet, isWeakMap
+    arrEvery, arrIndexOf, arrSome, isArray, isFunction, isString, objKeys, objHasOwnProperty, isObject, isMap, isSet, isPrimitive,
+    iterForOf, isWeakSet, isWeakMap, STOP_ITERATION, strIndexOf
 } from "@nevware21/ts-utils";
 import { allOp, anyOp } from "./allOp";
 import { IAssertInst } from "../interface/IAssertInst";
@@ -64,7 +64,7 @@ export function includeOp<R>(scope: IAssertScope): IIncludeOp<R> {
 
         context.set("match", match);
         if (isString(value)) {
-            found = value.indexOf(match) > -1;
+            found = strIndexOf(value, match) > -1;
         } else if (isArray(value)) {
             found = arrIndexOf(value, match) > -1;
         } else if (isMap(value)) {
@@ -72,7 +72,7 @@ export function includeOp<R>(scope: IAssertScope): IIncludeOp<R> {
             iterForOf(value.keys(), (v: any) => {
                 if (_mapValueEquals(value.get(v), match)) {
                     found = true;
-                    return -1;
+                    return STOP_ITERATION;
                 }
             });
         } else if (isSet(value) || (value && isFunction(value.has))) {
@@ -80,19 +80,7 @@ export function includeOp<R>(scope: IAssertScope): IIncludeOp<R> {
             found = value.has(match);
         } else if (match && isObject(match) && value && isObject(value)) {
             // For objects, check if all properties in match exist in value with same values
-            let matchKeys = objKeys(match);
-            found = true;
-
-            arrForEach(matchKeys, (key) => {
-                if (!objHasOwnProperty(value, key) && !(key in value)) {
-                    found = false;
-                    return -1; // break
-                }
-                if (value[key] !== match[key]) {
-                    found = false;
-                    return -1; // break
-                }
-            });
+            found = arrEvery(objKeys(match), (key) => (objHasOwnProperty(value, key) || key in value) && value[key] === match[key]);
         } else {
             let keys = value ? objKeys(value) : [];
             context.set("keys", keys);
@@ -142,18 +130,13 @@ export function deepIncludeOp<R>(scope: IAssertScope): IIncludeOp<R> {
             found = value.indexOf(match) > -1;
         } else if (isArray(context.value)) {
             // Check if any item in the array deeply equals match
-            arrForEach(value, (item) => {
-                if (_deepEqual(item, match, false, context)) {
-                    found = true;
-                    return -1; // break
-                }
-            });
+            found = arrSome(value, (item) => _deepEqual(item, match, false, context));
         } else if (isMap(value)) {
             // For Maps, check if any value in the map deeply equals match
             iterForOf(value.keys(), (v: any) => {
                 if (_deepEqual(value.get(v), match, false, context)) {
                     found = true;
-                    return -1;
+                    return STOP_ITERATION;
                 }
             });
         } else if (isSet(value)) {
@@ -161,7 +144,7 @@ export function deepIncludeOp<R>(scope: IAssertScope): IIncludeOp<R> {
             iterForOf(value, (v: any) => {
                 if (_deepEqual(v, match, false, context)) {
                     found = true;
-                    return -1;
+                    return STOP_ITERATION;
                 }
             });
         } else if (isWeakSet(value) || isWeakMap(value)) {
@@ -172,19 +155,7 @@ export function deepIncludeOp<R>(scope: IAssertScope): IIncludeOp<R> {
             found = value.has(match);
         } else if (match && isObject(match) && (!value || !isFunction(value.has))) {
             // For object matching, check if all properties in match exist in value with deep equality
-            let matchKeys = objKeys(match);
-            found = true;
-
-            arrForEach(matchKeys, (key) => {
-                if (!objHasOwnProperty(value, key) && !(key in value)) {
-                    found = false;
-                    return -1; // break
-                }
-                if (!_deepEqual(value[key], match[key], false, context)) {
-                    found = false;
-                    return -1; // break
-                }
-            });
+            found = arrEvery(objKeys(match), (key) => (objHasOwnProperty(value, key) || key in value) && _deepEqual(value[key], match[key], false, context));
         } else {
             let keys = value ? objKeys(value) : [];
             context.set("keys", keys);
@@ -232,7 +203,7 @@ export function ownIncludeOp<R>(scope: IAssertScope): IIncludeOp<R> {
 
         context.set("match", match);
         if (isString(value)) {
-            found = value.indexOf(match) > -1;
+            found = strIndexOf(value, match) > -1;
         } else if (isArray(value)) {
             found = arrIndexOf(value, match) > -1;
         } else if (isMap(value)) {
@@ -240,7 +211,7 @@ export function ownIncludeOp<R>(scope: IAssertScope): IIncludeOp<R> {
             iterForOf(value.keys(), (v: any) => {
                 if (_mapValueEquals(value.get(v), match)) {
                     found = true;
-                    return -1;
+                    return STOP_ITERATION;
                 }
             });
         } else if (isSet(value) || (value && isFunction(value.has))) {
@@ -248,15 +219,7 @@ export function ownIncludeOp<R>(scope: IAssertScope): IIncludeOp<R> {
             found = value.has(match);
         } else if (match && isObject(match)) {
             // For object matching, check own properties only
-            let matchKeys = objKeys(match);
-            found = true;
-
-            arrForEach(matchKeys, (key) => {
-                if (!objHasOwnProperty(value, key) || value[key] !== match[key]) {
-                    found = false;
-                    return -1; // break
-                }
-            });
+            found = arrEvery(objKeys(match), (key) => objHasOwnProperty(value, key) && value[key] === match[key]);
 
             evalMsg = evalMsg || "expected {value} to have own properties matching {match}";
         } else {
@@ -310,18 +273,13 @@ export function deepOwnIncludeOp<R>(scope: IAssertScope): IIncludeOp<R> {
             found = value.indexOf(match) > -1;
         } else if (isArray(context.value)) {
             // Check if any item in the array deeply equals match
-            arrForEach(value, (item) => {
-                if (_deepEqual(item, match, false, context)) {
-                    found = true;
-                    return -1; // break
-                }
-            });
+            found = arrSome(value, (item) => _deepEqual(item, match, false, context));
         } else if (isMap(value)) {
             // For Maps, check if any value in the map deeply equals match
             iterForOf(value.keys(), (v: any) => {
                 if (_deepEqual(value.get(v), match, false, context)) {
                     found = true;
-                    return -1;
+                    return STOP_ITERATION;
                 }
             });
         } else if (isSet(value) || (value && isFunction(value.has))) {
@@ -329,20 +287,12 @@ export function deepOwnIncludeOp<R>(scope: IAssertScope): IIncludeOp<R> {
             iterForOf(value, (entry: any) => {
                 if (_deepEqual(entry, match, false, context)) {
                     found = true;
-                    return -1; // break
+                    return STOP_ITERATION; // break
                 }
             });
-        } else if (match && typeof match === "object") {
+        } else if (isObject(match)) {
             // For object matching, check own properties only with deep equality
-            let matchKeys = objKeys(match);
-            found = true;
-
-            arrForEach(matchKeys, (key) => {
-                if (!objHasOwnProperty(value, key) || !_deepEqual(value[key], match[key], false, context)) {
-                    found = false;
-                    return -1; // break
-                }
-            });
+            found = arrEvery(objKeys(match), (key) => objHasOwnProperty(value, key) && _deepEqual(value[key], match[key], false, context));
 
             evalMsg = evalMsg || "expected {value} to have own properties deeply matching {match}";
         } else {

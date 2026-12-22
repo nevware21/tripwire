@@ -19,6 +19,8 @@ export const IS_FRAME_MODE = !!(bodyEl && bodyEl.getAttribute("data-runner-mode"
 
 export const queryParams = new URLSearchParams((globalThis.location && globalThis.location.search) || "");
 export const AUTO_FINISH = queryParams.get("autofinish") === "1";
+// `?hold=1`: no run starts until Run is chosen, so the page can be seen, or scoped, before any result
+export const HOLD_FIRST_RUN = queryParams.get("hold") === "1";
 
 export const statusEl = document.getElementById("status") as HTMLElement | null;
 export const logsEl = document.getElementById("logs") as HTMLElement | null;

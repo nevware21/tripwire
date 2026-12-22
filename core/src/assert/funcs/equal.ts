@@ -6,7 +6,7 @@
  * Licensed under the MIT license.
  */
 
-import { arrForEach, arrMap, asString, getKnownSymbol, isDate, isFunction, isNumber, isObject, isPlainObject, isPrimitive, isSymbol, iterForOf, objCreate, objGetOwnPropertyDescriptor, objGetOwnPropertySymbols, objIs, objToString, strLower, WellKnownSymbols } from "@nevware21/ts-utils";
+import { arrForEach, arrIndexOf, arrMap, asString, getKnownSymbol, isDate, isFunction, isNumber, isObject, isPlainObject, isPrimitive, isSymbol, iterForOf, mathMax, objCreate, objGetOwnPropertyDescriptor, objGetOwnPropertySymbols, objIs, objToString, strLower, strSlice, WellKnownSymbols } from "@nevware21/ts-utils";
 import { IAssertScope } from "../interface/IAssertScope";
 import { MsgSource } from "../../types/MsgSource";
 import { _formatValue } from "../../internal/_formatValue";
@@ -223,7 +223,7 @@ function _getTypeComparer(value: any): (value: any, expected: any, options: IEqu
     let theType = typeof value;
     let objType;
     if (theType === "object") {
-        objType = strLower(objToString(value).slice(8, -1));
+        objType = strLower(strSlice(objToString(value), 8, -1));
     }
 
     let compareFn = (objType && _typeEquals[objType]) || _typeEquals[theType];
@@ -294,7 +294,7 @@ function _isVisiting<T>(value: any, options: IEqualOptions, cb: () => T): T {
             }
 
             // Limit check to last N items for performance (prevents O(n²) in deep structures)
-            let startIdx = Math.max(0, depth - cfg.maxCompareCheckDepth);
+            let startIdx = mathMax(0, depth - cfg.maxCompareCheckDepth);
             for (let idx = depth - 1; idx >= startIdx; idx--) {
                 if (_strictEquals(visiting[idx], value) === true) {
                     visitCount++;
@@ -369,6 +369,8 @@ function _matchKeys<T>(theKeys: T[]): (value: any, expected: any, options: IEqua
         }
 
         return _isVisiting(value, options, () => {
+            // A plain loop rather than arrEvery: this runs for every object deep equality visits, and
+            // arrEvery's closure and call cost more than the loop does for the few keys most objects have
             for (let lp = 0; lp < theKeys.length; lp++) {
                 let key = theKeys[lp];
                 if (_deepEquals(value[key], expected[key], options) === false) {
@@ -396,14 +398,7 @@ function _getObjKeys(value: any): Array<string | number | symbol> {
     arrForEach(objGetOwnPropertySymbols(value), (sym) => {
         if (objGetOwnPropertyDescriptor(value, sym).enumerable) {
             // Linear search for symbols (typically very few, so acceptable)
-            let found = false;
-            for (let i = 0; i < seenSymbols.length; i++) {
-                if (seenSymbols[i] === sym) {
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) {
+            if (arrIndexOf(seenSymbols, sym) === -1) {
                 seenSymbols.push(sym);
                 keys.push(sym);
             }

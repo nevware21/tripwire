@@ -6,16 +6,20 @@
  * Licensed under the MIT license.
  */
 
-import { isString } from "@nevware21/ts-utils";
+import { arrForEach, isString, objAssign, objGetOwnPropertyDescriptor, objHasOwnProperty } from "@nevware21/ts-utils";
 import { assert } from "../../../src/assert/assertClass";
 import { AssertionError } from "../../../src/assert/assertionError";
 import { AssertionFailure } from "../../../src/assert/assertionFailure";
 import { AssertionFatal } from "../../../src/assert/assertionFatal";
+import { expect } from "../../../src/assert/expect";
 import { createContext } from "../../../src/assert/scopeContext";
 import { useScope } from "../../../src/assert/useScope";
-import { cStackDetail } from "../../../src/internal/_errorSupport";
+import { AbortError } from "../../../src/errors/abortError";
+import { SkipError } from "../../../src/errors/skipError";
+import { TimeoutError } from "../../../src/errors/timeoutError";
+import { TripwireError } from "../../../src/errors/tripwireError";
+import { cScopedMessage, cStackDetail } from "../../../src/internal/_errorSupport";
 import { parseStack } from "../../../src/internal/parseStack";
-import { checkError } from "../support/checkError";
 
 /**
  * The shared error support builds the lazy message and stack for every tripwire error: the inner
@@ -108,14 +112,122 @@ describe("error support", () => {
 
     describe("props in the message", () => {
         function messageInScope(props: any): string {
-            // The message is built lazily, so it has to be read while the scope is still active
+            // The props are described only by an error built while an assertion scope is active
             return useScope(createContext(1), () => new AssertionFailure("failed", props).message);
         }
 
-        it("should describe the props of a failure raised by an assertion", () => {
-            checkError(() => {
+        /*
+         * A message describes its props when the error is built while an assertion scope is active, as every
+         * failure an assertion raises is, whoever reads it and whatever the runtime. The messages below are
+         * 0.1.8's own, character for character.
+         */
+        it("should describe the props of a failure read once its assertion is over, as 0.1.8 did", () => {
+            let error: any = null;
+            try {
                 assert.equal(1, 2);
-            }, /::: running "equal\(\)" with \(1\)/);
+            } catch (e) {
+                error = e;
+            }
+
+            const message = "expected 1 to equal 2 ::: running \"equal()\" with (1) and props: {\"showDiff\":true,\"$exec\":\"equalsFunc\",\"expected\":2}";
+            assert.equal(error.message, message);
+            assert.equal(String(error), "AssertionFailure: " + message);
+            assert.equal(error.toJSON().message, message);
+            assert.equal(error.stack.split("\n")[0], "AssertionFailure: expected 1 to equal 2", "the stack's copy is its own wording");
+            assert.equal(error.props.operation, "equal()");
+            assert.deepEqual(error.props.opPath, ["equal()"]);
+            assert.equal(error.props.actual, 1);
+            assert.equal(error.props.expected, 2);
+        });
+
+        it("should describe the props of a failure another assertion examines, as 0.1.8 did", () => {
+            let inner: any = null;
+            expect(() => {
+                try {
+                    assert.equal("a", "b");
+                } catch (e) {
+                    inner = e;
+                    throw e;
+                }
+            }).to.throw();
+
+            assert.equal(inner.message, "expected \"a\" to equal \"b\" ::: running \"equal()\" with (\"a\") and props: {\"showDiff\":true,\"$exec\":\"equalsFunc\",\"expected\":\"b\"}");
+        });
+
+        it("should describe them in the failure of the assertion that examined it, as 0.1.8 did", () => {
+            let outer: any = null;
+            try {
+                expect(() => assert.equal("a", "b")).to.throw(TypeError);
+            } catch (e) {
+                outer = e;
+            }
+
+            const inner = "expected \"a\" to equal \"b\" ::: running \"equal()\" with (\"a\") and props: {\"showDiff\":true,\"$exec\":\"equalsFunc\",\"expected\":\"b\"}";
+            const message = "expected [Function] to throw an error of type TypeError() but threw [AssertionFailure:\"" + inner + "\"]";
+            const cause = "\n\nCaused by: " + inner;
+
+            // Its own props hold the error it examined, whose stack names this build's files
+            assert.equal(outer.message.indexOf(message + " ::: running \"to->throw()\" with ("), 0, outer.message);
+            assert.equal(outer.message.slice(-cause.length), cause);
+        });
+
+        it("should settle the message as the error is built, wherever it is read", () => {
+            const props: any = { operation: "equal()", opPath: ["equal()"], actual: [ 1 ] };
+
+            const outside = new AssertionFailure("failed", props);
+            assert.equal(useScope(createContext(1), () => outside.message), "failed", "built outside of any scope");
+            assert.equal(outside.message, "failed");
+
+            const inside = useScope(createContext(1), () => new AssertionFailure("failed", props));
+            props.actual.push(2);
+            assert.equal(inside.message, "failed ::: running \"equal()\" with ([1])", "the value it failed on, not what it became");
+            assert.equal(useScope(createContext(1), () => inside.message), "failed ::: running \"equal()\" with ([1])");
+        });
+
+        it("should keep the error's own wording when its props cannot be described", () => {
+            const props: any = { operation: "equal()", opPath: ["equal()"] };
+            Object.defineProperty(props, "actual", {
+                get: () => {
+                    throw new Error("no value");
+                }
+            });
+
+            assert.equal(messageInScope(props), "failed");
+        });
+
+        it("should keep a message assigned to it", () => {
+            const error: any = new AssertionFailure("failed", { operation: "equal()", opPath: ["equal()"], actual: 1 });
+            error.message = "replaced";
+
+            assert.equal(useScope(createContext(1), () => error.message), "replaced");
+            assert.equal(error.message, "replaced");
+        });
+
+        it("should mark only the AssertionError family as describing its props, where no error shows or copies the mark", () => {
+            const family: any[] = [ new AssertionError("error"), new AssertionFailure("failure", {}), new AssertionFatal("fatal", {}) ];
+            const others: any[] = [
+                new TripwireError("tripwire"), new TimeoutError("timeout", { timeoutMs: 1 }), new AbortError("abort"), new SkipError("skip"), new Error("plain")
+            ];
+
+            arrForEach(family, (error) => {
+                assert.isTrue(error[cScopedMessage], error.name + " is marked");
+                assert.isFalse(objHasOwnProperty(error, cScopedMessage), error.name + " inherits the mark");
+                assert.isUndefined((objAssign({}, error) as any)[cScopedMessage], error.name + " is copied without it");
+
+                // A Symbol polyfill's key is a string, which for...in would list were the mark enumerable
+                for (const key in error) {
+                    assert.notEqual(key, cScopedMessage as any, error.name + " lists no mark");
+                }
+            });
+
+            arrForEach(others, (error) => {
+                assert.isUndefined(error[cScopedMessage], error.name + " is not marked: its message describes no assertion's props");
+            });
+
+            const mark = objGetOwnPropertyDescriptor(AssertionError.prototype, cScopedMessage) as PropertyDescriptor;
+            assert.isTrue(mark.value);
+            assert.isFalse(mark.enumerable);
+            assert.isFalse(mark.writable);
         });
 
         it("should keep a plain message for an error constructed outside of any scope", () => {

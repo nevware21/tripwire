@@ -808,3 +808,40 @@ describe("Property mutation and orgValues tracking", () => {
         });
     });
 });
+
+/**
+ * Each error class still takes the type of its properties with each `new`, as it did in 0.1.8: a file that
+ * gave one no longer compiled, which the type-check this suite runs with would report.
+ */
+describe("the type argument of each error class", () => {
+    interface ICustomProps {
+        expected: number;
+        actual: number;
+    }
+
+    it("types the properties of an AssertionError", () => {
+        const error = new AssertionError<ICustomProps>("Test error", { expected: 1, actual: 2 });
+        const expected: number = error.props.expected;
+
+        assert.equal(expected, 1);
+        assert.ok(error instanceof AssertionError);
+    });
+
+    it("types the properties of an AssertionFailure, with or without an inner error", () => {
+        const failure = new AssertionFailure<ICustomProps>("Test failure", { expected: 1, actual: 2 });
+        const caused = new AssertionFailure<ICustomProps>("Test failure", new Error("Cause"), { expected: 3, actual: 4 });
+        const actual: number = failure.props.actual + caused.props.actual;
+
+        assert.equal(actual, 6);
+        assert.ok(caused instanceof AssertionFailure);
+    });
+
+    it("types the properties of an AssertionFatal, with or without an inner error", () => {
+        const fatal = new AssertionFatal<ICustomProps>("Test fatal", { expected: 1, actual: 2 });
+        const caused = new AssertionFatal<ICustomProps>("Test fatal", new Error("Cause"), { expected: 3, actual: 4 });
+        const expected: number = fatal.props.expected + caused.props.expected;
+
+        assert.equal(expected, 4);
+        assert.ok(caused instanceof AssertionFatal);
+    });
+});

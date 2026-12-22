@@ -12,12 +12,12 @@ import { ICompileProvider } from "@nevware21/tripwire";
 
 let _provider: ICachedValue<ICompileProvider>;
 
-function _transpile(filePath: string, source: string, cwd: string, generateMap?: boolean, projectPath?: string): string {
+function _transpile(filePath: string, source: string, cwd: string, generateMap?: boolean, projectPath?: string, tsconfigOverrides?: { [key: string]: any }): string {
     if (generateMap) {
-        return transpileTypeScriptSourceWithMap(filePath, source, cwd, projectPath);
+        return transpileTypeScriptSourceWithMap(filePath, source, cwd, projectPath, tsconfigOverrides);
     }
 
-    return transpileTypeScriptSource(filePath, source, cwd, projectPath);
+    return transpileTypeScriptSource(filePath, source, cwd, projectPath, tsconfigOverrides);
 }
 
 /**

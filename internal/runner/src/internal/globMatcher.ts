@@ -8,7 +8,7 @@
 
 import * as fs from "fs";
 import * as path from "path";
-import { arrForEach, makeGlobRegex, objKeys, strIndexOf, strSplit, strTrim } from "@nevware21/ts-utils";
+import { arrForEach, arrSome, makeGlobRegex, objKeys, strIndexOf, strSplit, strTrim } from "@nevware21/ts-utils";
 import { IFileMatcher } from "./IFileMatcher";
 
 /**
@@ -335,13 +335,10 @@ export function findMatchingFiles(patterns: string[], cwd: string): string[] {
                 return;
             }
 
-            arrForEach(matchers, (matcher) => {
-                if (matcher.test(filePath)) {
-                    found.push(key);
-                    seen[key] = true;
-                    return -1;
-                }
-            });
+            if (arrSome(matchers, (matcher) => matcher.test(filePath))) {
+                found.push(key);
+                seen[key] = true;
+            }
         });
     }
 

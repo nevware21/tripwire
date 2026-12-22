@@ -10,10 +10,10 @@ import * as path from "path";
 import * as fs from "fs";
 import { builtinModules, createRequire } from "module";
 import { bold, brightCyan, cyan, gray, green, red, replaceAnsi, yellow } from "@nevware21/chromacon";
-import { IHookFailure } from "@nevware21/tripwire";
+import { IHookFailure, IUncaughtError } from "@nevware21/tripwire";
 import { _assertReporterTargetSupport, _createReporter } from "./reporter";
 import { clearWalkCache, findMatchingFiles } from "../internal/globMatcher";
-import { _coverageSrcPatterns } from "../internal/coverageSrc";
+import { _findCoverageSources } from "../internal/coverageSrc";
 import { _applyIgnoredFilePatterns } from "./ignore";
 import { _normalizePath } from "../internal/normalizePath";
 import { _startServer } from "../server/server";
@@ -25,19 +25,27 @@ import { _installGlobalApi } from "../internal/applyGlobal";
 import { createGrepFilter, applyFilters } from "../shared/filters";
 import { createBailListener } from "../shared/bailListener";
 import { mergeBrowserThemes } from "../shared/browserTheme";
-import { arrForEach, arrMap, asString, strIndexOf } from "@nevware21/ts-utils";
+import { failureLines } from "../shared/failureStack";
+import { arrFilter, arrForEach, arrMap, arrSome, asString, objKeys, strIndexOf } from "@nevware21/ts-utils";
 import { _resolveServerPolicy } from "../internal/resolveServerPolicy";
 import { _createRunnerHost } from "./runnerHost";
 import { _loadUxProvider } from "../client/loadUxProvider";
 import { _getCompileCacheStatus, _getCompileProvider, _getProjectFileNames, _registerTypeScriptHook, _invalidateTypeScriptTranspileCache, _setGraphTypeCheck } from "./compile";
 import { _findUncheckedFiles, _formatTypeCheckScope } from "../internal/typeCheckScope";
-import { _isUserError, _userError } from "../internal/userError";
+import { _isUserError, _userError, _userErrorFiles } from "../internal/userError";
 import { _resolveBrowserDependency, _runInteractiveBrowserTarget, IBrowserWorkerModuleGraph, IGraphBuilders } from "./browser";
-import { _startBrowserRunnerSession } from "./browserRunner";
+import { _ownBrowserReplacement, clearPackageCache } from "./browserPackage";
+import { _startBrowserRunnerSession, IBrowserRunnerSession } from "./browserRunner";
 import { createUiSettingsStore } from "./uiSettings";
+import { _reportLateRejection, _reportUnhandledRejections, createRejectionTracker, IRejectionTracker } from "./rejectionTracker";
 import { watchFiles } from "./targetSessionCache";
+import { createUncaughtTracker, IUncaughtTracker, _reportLateError } from "./uncaughtTracker";
+import { _reportCliError } from "../cli/errorReport";
+import { clearMappedStacks, mapNodeError, mapNodeStack } from "./stackPositions";
+import { afterTimerTick, runnerNow } from "../shared/timers";
 import { _launchPuppeteerBrowser, _runPuppeteerOnce, _runPuppeteerTarget, _warmUpPuppeteerBrowser } from "./puppeteer";
 import { _startGraphWorker } from "./graphWorker";
+import { trackLoadedFiles } from "./loadedFiles";
 import { _readPackageName } from "../internal/readPackage";
 
 // This module is ESM (import/export), so there's no bare `require` in scope to read `.cache`
@@ -45,8 +53,13 @@ import { _readPackageName } from "../internal/readPackage";
 // is Node's single process-wide module cache (the same one every require() in the process reads
 // from/writes to, regardless of which require function produced it), which is exactly what the
 // node target's `--watch` loop needs to evict from between iterations -- see
-// _collectProjectRequireCacheFiles below.
+// _collectProjectFiles below.
 const _nativeRequire = createRequire(__filename);
+
+// NODE_OPTIONS as it was when the CLI loaded, which is where Node took a mode of its own for a promise
+// rejection nothing handles from: a test can change it, for a process it starts, and a --watch run runs
+// again in this one, which keeps the mode it started with
+const _startNodeOptions = process.env.NODE_OPTIONS;
 
 /**
  * Formats a `(label: Xms, label2: Yms)` timing breakdown, omitting any entry whose value is
@@ -99,11 +112,38 @@ function _noFilesMatchedError(parsed: any, cwd: string): Error {
         "Patterns are resolved relative to " + _normalizePath(cwd)
     ];
 
+    if (arrSome(patterns, _hasBraces)) {
+        hints.unshift("A list in braces ({a,b}) is not expanded: give each as a pattern of its own.");
+    }
+
     if (parsed.ignore && parsed.ignore.length) {
         hints.push("Files matching --ignore were excluded: " + parsed.ignore.join(", "));
     }
 
     return _userError("No files matched: " + patterns.join(", "), hints);
+}
+
+/**
+ * Warns of each pattern that matched no file, when others of the run did: the run would otherwise pass
+ * without a word of the tests that one was to name. A run none of whose patterns match fails instead
+ * (see {@link _noFilesMatchedError}).
+ */
+function _warnUnmatchedPatterns(patterns: string[], cwd: string): void {
+    if (patterns && patterns.length > 1) {
+        arrForEach(patterns, (pattern) => {
+            if (!findMatchingFiles([ pattern ], cwd).length) {
+                console.warn(yellow(bold("Warning: ") + "no files matched " + pattern) + gray(" -- " +
+                    (strIndexOf(pattern, "-") === 0 ? "what follows a lone -- is taken as patterns, not options" :
+                        (_hasBraces(pattern) ? "a list in braces is not expanded: give each as a pattern of its own" :
+                            "patterns are resolved relative to " + _normalizePath(cwd)))));
+            }
+        });
+    }
+}
+
+/** Whether a pattern has a list in braces (`{a,b}`), which the matcher takes as it is written. */
+function _hasBraces(pattern: string): boolean {
+    return /\{[^}]*,[^}]*\}/.test(pattern);
 }
 
 /**
@@ -170,6 +210,7 @@ function _checkTypeCheckScope(files: string[], parsed: any, cwd: string): number
     const strict = !!parsed.strictTypeCheck;
     let checked = 0;
     let lines: string[];
+    let mends: string[] | undefined;
 
     if (!projectFiles || !projectFiles.length) {
         // A project that cannot be read resolves to no files, so the compile step has nothing to
@@ -193,10 +234,11 @@ function _checkTypeCheckScope(files: string[], parsed: any, cwd: string): number
         }
 
         lines = _formatTypeCheckScope(scope, projectPath, cwd, strict);
+        mends = [ projectPath ].concat(files);
     }
 
     if (strict) {
-        throw _userError("Type-check scope: " + lines[0] + "\n" + lines.slice(1).join("\n"));
+        throw _userError("Type-check scope: " + lines[0] + "\n" + lines.slice(1).join("\n"), undefined, mends);
     }
 
     console.warn("");
@@ -225,14 +267,19 @@ function _isCaseSensitiveFileSystem(): boolean {
     }
 }
 
+/** Prints where a failure reported beneath the run's summary came from, as the reporters do for a test's. */
+function _printSummaryFailure(failure: { message: string, stack?: string }): void {
+    arrForEach(failureLines(failure), (line) => {
+        console.error("     " + gray(line));
+    });
+}
+
 /**
- * Prints the `--fail-on-hook` report for every lifecycle hook that failed or timed out during the
- * run (see IHookFailure): a numbered block per failure, in the same shape the reporters use for
- * failed tests, since a hook failure otherwise leaves no trace in the pass/fail counts at all --
- * it belongs to no test.
+ * Prints every lifecycle hook that failed or timed out during the run (see IHookFailure): a numbered
+ * block per failure, in the same shape the reporters use for failed tests, since a hook failure
+ * otherwise leaves no trace in the pass/fail counts at all -- it belongs to no test.
  *
- * Without `--fail-on-hook` this stays a single warning line: the failures are still worth
- * surfacing (they used to be invisible), but only the flag makes them fail the run.
+ * With `--no-fail-on-hook` this is a single warning line, and the run does not fail on them.
  * @returns true if the run should be treated as failed because of them.
  */
 function _reportHookFailures(summary: any, failOnHook: boolean): boolean {
@@ -245,7 +292,7 @@ function _reportHookFailures(summary: any, failOnHook: boolean): boolean {
 
     if (!failOnHook) {
         console.log("");
-        console.log(yellow(label + " failed during this run -- run with ") + bold(yellow("--fail-on-hook")) + yellow(" to fail the run on them."));
+        console.log(yellow(label + " failed during this run, which does not fail on " + (failures.length === 1 ? "it" : "them") + ": ") + bold(yellow("--no-fail-on-hook")) + yellow(" is set."));
         return false;
     }
 
@@ -262,21 +309,40 @@ function _reportHookFailures(summary: any, failOnHook: boolean): boolean {
             + (failure.test ? " (test: " + failure.test + ")" : "");
 
         console.error("  " + red((lp + 1) + ") " + where + (failure.timedOut ? " -- timed out" : "")));
-        console.error("     " + gray(failure.message));
-
-        if (failure.stack) {
-            // Abbreviated stack, matching the reporters' own failure blocks: the first line
-            // just repeats the message already printed above.
-            const lines = failure.stack.split("\n");
-            for (let sl = 1; sl < lines.length && sl <= 5; sl++) {
-                console.error("     " + gray(lines[sl]));
-            }
-        }
-
+        _printSummaryFailure(failure);
         console.log("");
     }
 
-    console.error(red(bold("Run failed: " + label + " failed (--fail-on-hook).")));
+    console.error(red(bold("Run failed: " + label + " failed.")) + gray(" (--no-fail-on-hook only warns of it)"));
+
+    return true;
+}
+
+/**
+ * Prints every error nothing caught while no test or hook was running (see IUncaughtError): one thrown as
+ * the test files loaded, or by what a test that had ended left running. One that came while a test was
+ * running failed that test instead, and is not among these.
+ * @returns true if the run should be treated as failed because of them, as it is for any.
+ */
+function _reportUncaughtErrors(summary: any): boolean {
+    const errors: IUncaughtError[] = (summary && summary.uncaughtErrors) || [];
+    if (!errors.length) {
+        return false;
+    }
+
+    const label = errors.length + (errors.length === 1 ? " error" : " errors");
+
+    console.log("");
+    console.log(red(bold("  Uncaught errors (" + label + "):")));
+    console.log("");
+
+    arrForEach(errors, (error, idx) => {
+        console.error("  " + red((idx + 1) + ") " + (error.after ? "after " + error.after : "before the tests started")));
+        _printSummaryFailure(error);
+        console.log("");
+    });
+
+    console.error(red(bold("Run failed: " + label + " that nothing caught, thrown while no test was running.")));
 
     return true;
 }
@@ -300,7 +366,8 @@ function _reportAndFinalize(summary: any, totalElapsed: number, breakdown: Array
 
     // Reported before the "no tests were executed" bail-out below: a `before` hook that threw is
     // itself the most likely reason nothing ran, so it's the more useful message of the two.
-    const hookFailed = _reportHookFailures(summary, !!(parsed && parsed.failOnHook));
+    const hookFailed = _reportHookFailures(summary, !(parsed && parsed.failOnHook === false));
+    const hasUncaught = _reportUncaughtErrors(summary);
 
     if (summary.total === 0) {
         const grep: RegExp[] = (parsed && parsed.grep) || [];
@@ -316,13 +383,14 @@ function _reportAndFinalize(summary: any, totalElapsed: number, breakdown: Array
         return 1;
     }
 
-    return (summary.failed > 0 || hookFailed) ? 1 : 0;
+    return (summary.failed > 0 || hookFailed || hasUncaught) ? 1 : 0;
 }
 
 /**
- * Every currently require()-cached module path under `cwd`, excluding node_modules -- what the
- * node target's `--watch` loop watches for changes, and (see `_executeNode` below) what it evicts
- * from Node's own require cache before each re-run. node_modules is excluded on the assumption
+ * Every currently require()-cached module path under `cwd`, and those of `others` that are under it
+ * and not among them, excluding node_modules -- what the node target's `--watch` loop watches for
+ * changes, and (see `_executeNode` below) what it evicts from Node's own require cache before each
+ * re-run. node_modules is excluded on the assumption
  * that a dependency changing underneath a running watch session isn't something to react to (and
  * including it would make watching e.g. this project's own already-built dist bundle trigger on
  * its own rebuild). The CLI's own entry script is excluded too, and separately from the
@@ -330,19 +398,40 @@ function _reportAndFinalize(summary: any, totalElapsed: number, breakdown: Array
  * but is the currently-running bundle itself, not something a test run loaded -- evicting it from
  * the cache would risk it being require()'d (and its whole bootstrap re-executed) if anything
  * ever referenced it again.
+ * @param cwd - The project's folder.
+ * @param others - More files, such as those an error names that a change may put right.
+ * @param loaded - The files Node has loaded, by each name it has them by: the require cache's
+ * unless given, while a browser or worker run, whose tests Node does not load, gives none.
  */
-function _collectProjectRequireCacheFiles(cwd: string): string[] {
-    const cache = _nativeRequire.cache || {};
-    const projectRoot = _normalizePath(path.resolve(cwd)).replace(/\/$/, "") + "/";
-    const entryScript = process.argv[1] ? _normalizePath(path.resolve(process.argv[1])) : "";
+function _collectProjectFiles(cwd: string, others?: string[], loaded?: string[]): string[] {
+    const projectRoot = _watchKey(cwd).replace(/\/$/, "") + "/";
+    const entryScript = process.argv[1] ? _watchKey(process.argv[1]) : "";
+    const seen: { [key: string]: boolean } = {};
+    const files: string[] = [];
 
-    return Object.keys(cache).filter((filePath) => {
-        const normalized = _normalizePath(filePath);
-        if (normalized === entryScript) {
-            return false;
-        }
-        return normalized.indexOf(projectRoot) === 0 && normalized.indexOf("/node_modules/") === -1;
-    });
+    function _add(filePaths: string[], once: boolean) {
+        arrForEach(filePaths, (filePath) => {
+            // Node's own modules are known by their names
+            const key = path.isAbsolute(filePath) ? _watchKey(filePath) : "";
+            if (key !== entryScript && key.indexOf(projectRoot) === 0 && key.indexOf("/node_modules/") === -1 && !(once && seen[key])) {
+                seen[key] = true;
+                files.push(filePath);
+            }
+        });
+    }
+
+    // Each spelling of a name the cache has it by, as that is what it is evicted by
+    _add(loaded || objKeys(_nativeRequire.cache || {}), false);
+    _add(others || [], true);
+
+    return files;
+}
+
+// Windows finds a file by any casing of its name, and TypeScript gives those of a program in its own
+function _watchKey(filePath: string): string {
+    const normalized = _normalizePath(path.resolve(filePath));
+
+    return process.platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
 export async function _execute(tripwire: ITripwireModule, parsed: any) {
@@ -370,36 +459,104 @@ export async function _execute(tripwire: ITripwireModule, parsed: any) {
  * and anything they transitively pull in) would just return what's already cached: the edited
  * file's new content would never be seen, and no describe()/it() would even re-run, since a
  * cached module's top-level code only ever executes on its *first* require().
+ *
+ * As that loop does, it reports a run that its files stopped -- one that throws as it loads, a type
+ * error -- and waits for the next change, which may put it right. An error that names no files, such as
+ * a pattern that matches nothing, ends the watch, as no change to one could.
  */
 async function _executeNode(tripwire: ITripwireModule, parsed: any): Promise<number> {
     if (!parsed.watch) {
         return (await _executeNodeOnce(tripwire, parsed)).exitCode;
     }
 
+    const cwd = process.cwd();
+
     for (;;) {
-        const result = await _executeNodeOnce(tripwire, parsed);
+        // The require cache has no file that threw as it loaded, nor any that was loading it
+        const loaded = trackLoadedFiles();
+        let filesToWatch: string[];
+
+        try {
+            filesToWatch = (await _executeNodeOnce(tripwire, parsed)).watchFiles;
+        } catch (e) {
+            const mends = _userErrorFiles(e);
+            filesToWatch = mends.length ? _collectProjectFiles(cwd, loaded.files.concat(mends)) : [];
+            if (!filesToWatch.length) {
+                throw e;
+            }
+
+            console.log("");
+            _reportCliError(e, { debugStack: !!parsed.debugStack, cwd: cwd });
+        } finally {
+            loaded.stop();
+        }
+
         console.log("");
-        console.log(cyan("Watching ") + brightCyan(result.watchFiles.length + " file(s)") + cyan(" for changes... ") + gray("(Ctrl+C to stop)"));
+        console.log(cyan("Watching ") + brightCyan(filesToWatch.length + " file(s)") + cyan(" for changes... ") + gray("(Ctrl+C to stop)"));
 
         await new Promise<void>((resolve) => {
-            const watcher = watchFiles(result.watchFiles, () => {
+            const watcher = watchFiles(filesToWatch, () => {
                 watcher.close();
                 resolve();
             });
         });
 
-        arrForEach(result.watchFiles, (filePath) => {
+        arrForEach(filesToWatch, (filePath) => {
             delete _nativeRequire.cache[filePath];
         });
     }
 }
 
+/**
+ * One run of the node target, which keeps to Mocha's way with a promise rejection nothing handles: it no
+ * longer ends the CLI the moment Node notices it -- with Node's own stack, no summary and exit code 1 --
+ * as it did. See {@link createRejectionTracker}. A mode Node was given itself still applies.
+ */
 async function _executeNodeOnce(tripwire: ITripwireModule, parsed: any): Promise<{ exitCode: number, watchFiles: string[] }> {
+    // From the very start of the run: a module --require preloads can leave a rejection, as a test file's
+    // loading can too, which Node reports as soon as the run first waits -- as it starts a server bound to a
+    // name such as localhost, which it has to look up
+    const tracker = createRejectionTracker(process, process.execArgv, _startNodeOptions, _reportLateRejection);
+    const uncaught = createUncaughtTracker(process, _reportLateError);
+    let reported = false;
+
+    async function reportRejections() {
+        if (!reported) {
+            reported = true;
+            if (tracker) {
+                _reportUnhandledRejections(await tracker.finish());
+            } else {
+                // Still lets Node say what the last test left, so that an error it left is in the results
+                await afterTimerTick();
+            }
+        }
+    }
+
+    try {
+        return await _runNodeOnce(tripwire, parsed, tracker, uncaught, reportRejections);
+    } finally {
+        // A run that threw -- a test file that failed to load, say -- still names what it left, and as after
+        // any run the tracker listens on until the next run's replaces it: a timer or a socket the tests left
+        // can still reject, which must not end the process, or a watch, either
+        await reportRejections();
+        uncaught.finish(!!parsed.watch);
+    }
+}
+
+/**
+ * The run itself, for {@link _executeNodeOnce}: `rejections` is the tracker it made, or null, `uncaught`
+ * the one of the errors nothing catches, and `reportRejections` names what the run left, the first time it
+ * is called.
+ */
+async function _runNodeOnce(tripwire: ITripwireModule, parsed: any, rejections: IRejectionTracker | null, uncaught: IUncaughtTracker, reportRejections: () => Promise<void>): Promise<{ exitCode: number, watchFiles: string[] }> {
     // One iteration of a `--watch` loop is one resolve pass. The cached filesystem walk is shared
     // *within* a pass (several callers resolve the same root); it must not survive into the next
     // one, or a test file created since the last iteration is never discovered -- the whole point
     // of watching. Harmless on the one-shot path, where the cache is empty anyway.
     clearWalkCache();
+
+    // Before the files load, as one that throws has its stack mapped
+    clearMappedStacks();
 
     const uxProvider = _loadUxProvider(parsed && parsed.uxProvider);
     const target = parsed.target || "node";
@@ -410,8 +567,13 @@ async function _executeNodeOnce(tripwire: ITripwireModule, parsed: any): Promise
         console.warn(serverPolicy.warning);
     }
 
+    // nyc gives the process it counts the coverage of its settings
+    if (parsed.coverage && !process.env.NYC_CONFIG) {
+        console.warn(yellow("--coverage counts nothing on the node target: ") + gray("run it under nyc instead, as in nyc tripwire \"test/**/*.test.ts\""));
+    }
+
     const cwd = process.cwd();
-    const executeStart = Date.now();
+    const executeStart = runnerNow();
 
     if (parsed.preload && parsed.preload.length > 0) {
         _preloadModules(parsed.preload, cwd);
@@ -421,6 +583,8 @@ async function _executeNodeOnce(tripwire: ITripwireModule, parsed: any): Promise
     if (!files.length) {
         throw _noFilesMatchedError(parsed, cwd);
     }
+
+    _warnUnmatchedPatterns(parsed.patterns, cwd);
 
     _reportMatchedFiles(files, !!parsed.showFiles, cwd);
 
@@ -437,7 +601,7 @@ async function _executeNodeOnce(tripwire: ITripwireModule, parsed: any): Promise
             console.log(cyan("Type-checking TypeScript project:") + " " + gray(path.resolve(cwd, parsed.project || "tsconfig.json")));
         }
 
-        const compileStart = Date.now();
+        const compileStart = runnerNow();
         _registerTypeScriptHook(parsed.project || "tsconfig.json", cwd, !!parsed.compile, parsed.tsconfigOverrides, {
             // The files this run matched: with them the type-check is rooted at the code the run can
             // actually reach rather than at every file the tsconfig happens to include.
@@ -456,7 +620,7 @@ async function _executeNodeOnce(tripwire: ITripwireModule, parsed: any): Promise
             const checked = _checkTypeCheckScope(files, parsed, cwd);
 
             if (checked > 0) {
-                console.log(cyan("Type-check completed in ") + brightCyan((Date.now() - compileStart) + "ms"));
+                console.log(cyan("Type-check completed in ") + brightCyan((runnerNow() - compileStart) + "ms"));
             }
         }
 
@@ -522,13 +686,18 @@ async function _executeNodeOnce(tripwire: ITripwireModule, parsed: any): Promise
         restoreRunnerConfig = _installGlobalApi(activeTripwire, parsed);
 
         const suite = activeTripwire.createSuite();
-        const prepElapsed = Date.now() - executeStart;
+        const prepElapsed = runnerNow() - executeStart;
 
-        const compileStart = Date.now();
+        const compileStart = runnerNow();
         await Promise.resolve(activeTripwire.useSuite(suite, () => {
             _loadSuiteFiles(files);
+
+            // An async describe is closed as its callback returns, as in Mocha: what it declares after an
+            // `await` goes to this run's root, as it does there, while this is still the suite declared into
+            // -- and a rejection the loading left is reported as the loading's, before any test starts
+            return afterTimerTick();
         }));
-        const compileElapsed = Date.now() - compileStart;
+        const compileElapsed = runnerNow() - compileStart;
 
         const reporterOptions: {
             slowThreshold?: number, showExecution?: boolean,
@@ -564,6 +733,23 @@ async function _executeNodeOnce(tripwire: ITripwireModule, parsed: any): Promise
 
         const runner = activeTripwire.createTestRunner(suite, _createRunnerHost(activeTripwire, sharedServer));
 
+        // Before every other listener, so that each reporter, a custom one too, has the places in the test files
+        runner.addListener({
+            onDone: (_event: any, context: any) => {
+                const end = context && context.v && context.v.end;
+                if (end && end.error) {
+                    mapNodeError(end.error);
+                }
+            }
+        });
+
+        if (rejections) {
+            // So that each rejection is named with the test, or hook, that was running when it was made
+            runner.addListener(rejections.listener);
+        }
+
+        uncaught.attach(runner);
+
         // Both shared with the browser and worker targets (src/shared/) so `--grep`/`--invert`
         // match the same titles and `--bail` aborts on the same condition everywhere.
         applyFilters(runner, [createGrepFilter(parsed.grep, !!parsed.invert)]);
@@ -587,10 +773,10 @@ async function _executeNodeOnce(tripwire: ITripwireModule, parsed: any): Promise
             runner.addListener(reporter.listener);
         });
 
-        const testsStart = Date.now();
+        const testsStart = runnerNow();
         // A `before`/`after` hook that throws doesn't complete the run, it rejects it -- letting
         // that propagate would abandon the run entirely (no summary, no reporter output, no
-        // --fail-on-hook report), which is exactly the case those need to describe. Caught here
+        // report of the hook), which is exactly the case those need to describe. Caught here
         // so the reporting below still happens; the run is failed regardless via `runError`.
         let runError: any;
         try {
@@ -598,14 +784,24 @@ async function _executeNodeOnce(tripwire: ITripwireModule, parsed: any): Promise
         } catch (e) {
             runError = e;
         }
-        const testsElapsed = Date.now() - testsStart;
+        const testsElapsed = runnerNow() - testsStart;
 
         if (runError) {
+            mapNodeError(runError);
             console.error(red("Run aborted: ") + (runError && runError.stack ? runError.stack : String(runError)));
         }
 
+        // Named above the summary, as the run's own
+        await reportRejections();
+
         const summary = runner.getResults();
-        const totalElapsed = Date.now() - executeStart;
+        arrForEach((summary.hookFailures || []).concat((summary.uncaughtErrors || []) as any), (failure) => {
+            if (failure.stack) {
+                failure.stack = mapNodeStack(failure.stack, failure.message);
+            }
+        });
+
+        const totalElapsed = runnerNow() - executeStart;
         // Coverage collection for the node target is handled externally by `nyc` wrapping this
         // whole process, and its own report is a separate, subsequent `coverage-report` command
         // invocation -- neither is part of this run, so reporting is always 0ms here.
@@ -615,7 +811,7 @@ async function _executeNodeOnce(tripwire: ITripwireModule, parsed: any): Promise
             ["prep", prepElapsed], ["compile", compileElapsed], ["tests", testsElapsed], ["reporting", reportElapsed]
         ], parsed);
 
-        return { exitCode: runError ? 1 : exitCode, watchFiles: _collectProjectRequireCacheFiles(cwd) };
+        return { exitCode: runError ? 1 : exitCode, watchFiles: _collectProjectFiles(cwd) };
     } finally {
         if (restoreRunnerConfig) {
             restoreRunnerConfig();
@@ -654,6 +850,7 @@ async function _executeBrowserWorker(parsed: any, target: string) {
  */
 async function _executeBrowserWorkerPuppeteerWatch(parsed: any, target: string): Promise<never> {
     const cwd = process.cwd();
+    const launchTarget: "browser" | "worker" = target === "worker" ? "worker" : "browser";
     const serverPolicy = _resolveServerPolicy(parsed, target, "puppeteer");
     if (serverPolicy.warning) {
         console.warn(serverPolicy.warning);
@@ -666,22 +863,14 @@ async function _executeBrowserWorkerPuppeteerWatch(parsed: any, target: string):
         ]);
     }
 
-    const preloadFiles = _resolvePreloadPathsForBrowser(parsed.preload || [], cwd);
-    const launchTarget: "browser" | "worker" = target === "worker" ? "worker" : "browser";
-
-    const resolveFilesForTarget = (forTarget: "browser" | "worker"): string[] => {
-        const targetPatterns = _getCompanionTargetPatterns(parsed.patterns || [], launchTarget, forTarget);
-        let targetFiles = _resolveTestFiles(targetPatterns, parsed.ignore, cwd);
-        if (preloadFiles.length > 0) {
-            targetFiles = preloadFiles.concat(targetFiles);
-        }
-        return targetFiles;
-    };
+    const resolveFilesForTarget = _targetFiles(parsed, target, cwd);
 
     const files = resolveFilesForTarget(launchTarget);
     if (!files.length) {
         throw _noFilesMatchedError(parsed, cwd);
     }
+
+    _warnUnmatchedPatterns(parsed.patterns, cwd);
 
     _reportMatchedFiles(files, !!parsed.showFiles, cwd);
 
@@ -713,7 +902,7 @@ async function _executeBrowserWorkerPuppeteerWatch(parsed: any, target: string):
 
     try {
         for (;;) {
-            const iterationStart = Date.now();
+            const iterationStart = runnerNow();
 
             const iterationFiles = resolveFilesForTarget(launchTarget);
 
@@ -723,8 +912,12 @@ async function _executeBrowserWorkerPuppeteerWatch(parsed: any, target: string):
             // `--strict-type-check` it throws, and in watch mode a newly added out-of-project file
             // should be reported and watched, not end the session. The cache keeps the last good
             // build, so `getWatchFiles` still names the files to wait on; on a first-iteration
-            // failure it has nothing yet, and the resolved entry files stand in.
+            // failure it has nothing yet, and the resolved entry files stand in. Either way the
+            // project's files the failure names are watched as well.
             let built = true;
+            // The files the failure names that a change may put right: the tsconfig, the program's
+            // files, or those the scope check found
+            let mends: string[] = [];
             try {
                 if (parsed.compile && hasTypeScript) {
                     // Re-resolved each iteration: a file added since the last run may sit outside
@@ -735,22 +928,47 @@ async function _executeBrowserWorkerPuppeteerWatch(parsed: any, target: string):
                 session.prepare(launchTarget);
             } catch (e) {
                 built = false;
+                mends = _userErrorFiles(e);
                 console.log("");
                 console.log(red("Compile failed: ") + String(e && (e as any).message ? (e as any).message : e));
             }
 
             if (built) {
-                const result = await _runPuppeteerOnce(session, target, parsed);
-                const totalElapsed = Date.now() - iterationStart;
+                // Without a browser no later run can do better, so that ends the watch
+                const browser = await _launchPuppeteerBrowser(cwd, parsed.browserArgs);
 
-                _reportAndFinalize(result.summary, totalElapsed, [
-                    ["tests", result.testMs], ["reporting", result.reportMs]
-                ], parsed);
+                try {
+                    const result = await _runPuppeteerOnce(session, target, parsed, Promise.resolve(browser));
+                    const totalElapsed = runnerNow() - iterationStart;
+
+                    _reportAndFinalize(result.summary, totalElapsed, [
+                        ["tests", result.testMs], ["reporting", result.reportMs]
+                    ], parsed);
+                } catch (e) {
+                    if (!_isUserError(e)) {
+                        throw e;
+                    }
+
+                    // The tests failed to load, or stopped their page: the next change may put that right
+                    console.log("");
+                    _reportCliError(e, { debugStack: !!parsed.debugStack, cwd: cwd });
+                }
             }
 
             let filesToWatch = session.getWatchFiles(launchTarget);
             if (!filesToWatch.length) {
                 filesToWatch = iterationFiles;
+            }
+
+            if (mends.length) {
+                // And those of the project the failure names, as the node loop watches: with nothing
+                // built yet, the test files alone missed a fix to a file they import, or to the tsconfig
+                const watching: { [key: string]: boolean } = {};
+                arrForEach(filesToWatch, (file) => {
+                    watching[_watchKey(file)] = true;
+                });
+
+                filesToWatch = filesToWatch.concat(arrFilter(_collectProjectFiles(cwd, mends, []), (file) => !watching[_watchKey(file)]));
             }
             console.log("");
             console.log(cyan("Watching ") + brightCyan(filesToWatch.length + " file(s)") + cyan(" for changes... ") + gray("(Ctrl+C to stop)"));
@@ -785,7 +1003,7 @@ async function _executeBrowserWorkerPuppeteerWatch(parsed: any, target: string):
  */
 async function _executeBrowserWorkerOnce(parsed: any, target: string): Promise<{ exitCode: number }> {
     const cwd = process.cwd();
-    const executeStart = Date.now();
+    const executeStart = runnerNow();
     const browserLaunch = parsed.browserLaunch || "puppeteer";
     const serverPolicy = _resolveServerPolicy(parsed, target, browserLaunch);
     if (serverPolicy.warning) {
@@ -804,7 +1022,7 @@ async function _executeBrowserWorkerOnce(parsed: any, target: string): Promise<{
     // back-to-back. Previously this was only kicked off inside _runPuppeteerTarget, so it only
     // overlapped with _startBrowserRunnerSession's (bundle/coverage) work, missing the much
     // larger file-discovery + module-graph-build phase that runs before it.
-    const browserPromise = browserLaunch === "puppeteer" ? _launchPuppeteerBrowser(cwd) : undefined;
+    const browserPromise = browserLaunch === "puppeteer" ? _launchPuppeteerBrowser(cwd, parsed.browserArgs) : undefined;
 
     const browserStyle = parsed.browserStyle || "classic";
     // Exactly one of these two is ever populated, depending on the `browserLaunch === "puppeteer"`
@@ -820,27 +1038,16 @@ async function _executeBrowserWorkerOnce(parsed: any, target: string): Promise<{
     let graphPromise: Promise<IBrowserWorkerModuleGraph> | null = null;
 
     try {
-        const preloadFiles = _resolvePreloadPathsForBrowser(parsed.preload || [], cwd);
-
-        // The CLI's original --target, fixed for the life of this run -- the glob the CLI was
-        // given (eg. test:browser's "!(node|worker)") was written assuming this target, so
-        // it's the fixed point every other target's pattern gets derived from below.
         const launchTarget: "browser" | "worker" = target === "worker" ? "worker" : "browser";
-
-        const resolveFilesForTarget = (forTarget: "browser" | "worker"): string[] => {
-            const targetPatterns = _getCompanionTargetPatterns(parsed.patterns || [], launchTarget, forTarget);
-            let targetFiles = _resolveTestFiles(targetPatterns, parsed.ignore, cwd);
-            if (preloadFiles.length > 0) {
-                targetFiles = preloadFiles.concat(targetFiles);
-            }
-            return targetFiles;
-        };
+        const resolveFilesForTarget = _targetFiles(parsed, target, cwd);
 
         const files = resolveFilesForTarget(launchTarget);
 
         if (!files.length) {
             throw _noFilesMatchedError(parsed, cwd);
         }
+
+        _warnUnmatchedPatterns(parsed.patterns, cwd);
 
         _reportMatchedFiles(files, !!parsed.showFiles, cwd);
 
@@ -914,7 +1121,7 @@ async function _executeBrowserWorkerOnce(parsed: any, target: string): Promise<{
             });
         }
 
-        prepElapsed = Date.now() - executeStart;
+        prepElapsed = runnerNow() - executeStart;
 
         if (browserLaunch === "puppeteer") {
             // One-shot, single-process launch -- no session to keep fresh afterward, so this stays
@@ -951,19 +1158,7 @@ async function _executeBrowserWorkerOnce(parsed: any, target: string): Promise<{
             // cache (targetSessionCache.ts) that also detects staleness and rebuilds on later
             // requests -- fixes both "open mode never had a worker graph to switch to" and
             // "nothing was ever rebuilt after a source file changed" in one mechanism.
-            sessionBuilders = {
-                resolveEntryFiles: (forTarget: "browser" | "worker") => {
-                    // Each call is a rebuild of a session that outlives filesystem changes -- the
-                    // cache detects a *stale graph*, but the file list feeding it has to be re-read
-                    // too, or a test file added mid-session never enters the graph at all.
-                    clearWalkCache();
-                    return resolveFilesForTarget(forTarget);
-                },
-                buildGraph: (_forTarget: "browser" | "worker", entryFiles: string[]) => _createBrowserWorkerModuleGraph(entryFiles, cwd, parsed),
-                // A long-lived interactive session is exactly what background pre-warming
-                // exists for -- see targetSessionCache.ts's watch option doc comment.
-                watch: true
-            } as IGraphBuilders;
+            sessionBuilders = _interactiveBuilders(parsed, resolveFilesForTarget, cwd);
             compileElapsed = 0;
         }
     } catch (e) {
@@ -995,7 +1190,7 @@ async function _executeBrowserWorkerOnce(parsed: any, target: string): Promise<{
     const { summary, testMs, reportMs } = browserLaunch === "puppeteer"
         ? await _runPuppeteerTarget(target, moduleGraphsByTarget, parsed, browserPromise)
         : await _runInteractiveBrowserTarget(target, sessionBuilders, parsed, browserLaunch);
-    const totalElapsed = Date.now() - executeStart;
+    const totalElapsed = runnerNow() - executeStart;
 
     const exitCode = _reportAndFinalize(summary, totalElapsed, [
         ["prep", prepElapsed], ["compile", compileElapsed], ["tests", testMs], ["reporting", reportMs]
@@ -1010,12 +1205,85 @@ function _loadSuiteFiles(files: string[]) {
             // eslint-disable-next-line security/detect-non-literal-require, @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
             require(filePath);
         } catch (e: any) {
+            mapNodeError(e);
             const msg = (e === null || e === void 0 ? void 0 : e.stack) ? e.stack : String(e);
             // The failure is in the user's own test file and `msg` already carries its stack --
             // the CLI's own frames on top of that would only push it off the screen.
-            throw _userError("Failed to load '" + filePath + "'\n" + msg);
+            throw _userError("Failed to load '" + filePath + "'\n" + msg, undefined, files);
         }
     });
+}
+
+/**
+ * The files a browser or worker run loads for each target, read afresh on each call: the run's own
+ * target's are what its glob matched, the other's what its companion pattern matches (see
+ * _getCompanionTargetPatterns), with the preload modules first in both.
+ *
+ * @param parsed - The run's arguments.
+ * @param target - The CLI's `--target`. The glob it was given (eg. test:browser's "!(node|worker)") was
+ * written for that target, so it is the fixed point the other target's pattern is derived from.
+ * @param cwd - The project's folder.
+ */
+function _targetFiles(parsed: any, target: string, cwd: string): (forTarget: "browser" | "worker") => string[] {
+    const preloadFiles = _resolvePreloadPathsForBrowser(parsed.preload || [], cwd);
+    const launchTarget: "browser" | "worker" = target === "worker" ? "worker" : "browser";
+
+    return (forTarget: "browser" | "worker"): string[] => {
+        const targetPatterns = _getCompanionTargetPatterns(parsed.patterns || [], launchTarget, forTarget);
+        let targetFiles = _resolveTestFiles(targetPatterns, parsed.ignore, cwd);
+        if (preloadFiles.length > 0) {
+            targetFiles = preloadFiles.concat(targetFiles);
+        }
+
+        return targetFiles;
+    };
+}
+
+/**
+ * The builders of an interactive session (`--browser-launch open` or `manual`), which builds each target
+ * the first time its page asks for it, and again once its files change (see targetSessionCache.ts).
+ */
+function _interactiveBuilders(parsed: any, resolveFiles: (forTarget: "browser" | "worker") => string[], cwd: string): IGraphBuilders {
+    return {
+        resolveEntryFiles: (forTarget: "browser" | "worker") => {
+            // Each call is a rebuild of a session that outlives filesystem changes -- the
+            // cache detects a *stale graph*, but the file list feeding it has to be re-read
+            // too, or a test file added mid-session never enters the graph at all.
+            clearWalkCache();
+            return resolveFiles(forTarget);
+        },
+        buildGraph: (_forTarget: "browser" | "worker", entryFiles: string[]) => _createBrowserWorkerModuleGraph(entryFiles, cwd, parsed),
+        // A long-lived interactive session is exactly what background pre-warming
+        // exists for -- see targetSessionCache.ts's watch option doc comment.
+        watch: true
+    };
+}
+
+/**
+ * Starts an interactive session for a run's arguments, as `--browser-launch manual` does, but without
+ * printing anything or waiting for a result: the way a program, or a test, starts one. Each target
+ * builds the first time its page is asked for, from the project in the current directory.
+ *
+ * @param parsed - The run's arguments, as `_parseArgs` (cli/parseArgs.ts) gives them.
+ * @param target - The target the run's glob was written for: `browser` or `worker`.
+ * @returns The session. Its server's `url` is where the pages are (`/__tripwire__/browser` and
+ * `/__tripwire__/worker`), and `nextCompletion()` resolves with the next result a page sends. The
+ * caller stops the server and disposes of the session.
+ * @throws When the run's glob matches no file.
+ * @since 0.2.0
+ */
+export async function _startInteractiveSession(parsed: any, target: string): Promise<IBrowserRunnerSession> {
+    const cwd = process.cwd();
+    const resolveFiles = _targetFiles(parsed, target, cwd);
+    const files = resolveFiles(target === "worker" ? "worker" : "browser");
+    if (!files.length) {
+        throw _noFilesMatchedError(parsed, cwd);
+    }
+
+    // As the CLI's own interactive launch does: see _executeBrowserWorkerOnce
+    _setGraphTypeCheck(!!parsed.compile && _containsTypeScript(files));
+
+    return _startBrowserRunnerSession(_interactiveBuilders(parsed, resolveFiles, cwd), parsed);
 }
 
 function _resolvePreloadPathsForBrowser(preloadModules: string[], cwd: string): string[] {
@@ -1054,7 +1322,7 @@ export function _createBrowserWorkerModuleGraph(entryFiles: string[], cwd: strin
     // created -- see invalidateTypeScriptProgramCache's doc comment.
     _invalidateTypeScriptTranspileCache();
 
-    const _graphStart = Date.now();
+    const _graphStart = runnerNow();
     // Two independent reasons a map might be needed here, with different rules for each:
     //
     // 1. DevTools debugging (a human stepping through real src/*.ts). Pure download+parse
@@ -1129,6 +1397,10 @@ export function _createBrowserWorkerModuleGraph(entryFiles: string[], cwd: strin
     const tripwireModuleId = _normalizeModuleId(_resolveTripwireModulePath(cwd, preferSourceTripwire));
     const tripwirePackageName = "@nevware21/tripwire";
     const chromaconBrowserModuleId = _normalizeModuleId(_resolveChromaconBrowserModulePath(cwd));
+    // What a package gives a browser nothing in place of ("browser": { "fs": false } in its package.json)
+    const emptyModuleId = "/__tripwire__/browser/empty.js";
+    moduleUrls[emptyModuleId] = emptyModuleId;
+    modules[emptyModuleId] = "module.exports = {};";
     const osShimModuleId = "/__tripwire__/browser/os-shim.js";
     // Virtual modules already have a valid, servable URL as their id -- register it
     // directly, since the main loop's `modules[moduleId] !== undefined` fast-path skips
@@ -1148,6 +1420,40 @@ export function _createBrowserWorkerModuleGraph(entryFiles: string[], cwd: strin
         "  userInfo: function() { return { username: 'browser' }; }",
         "};"
     ].join("\n");
+    clearPackageCache();
+
+    /**
+     * The module id a required module is given, or null when there is none to give the page: one of Node's
+     * own, or one that is not installed. The `require` is then left as it is written, and fails as it would
+     * in Node for a module that is not there, when -- and only if -- it is reached: so a guarded one, or one
+     * that is only in a string or a comment, does no harm.
+     */
+    function _requiredId(spec: string, moduleId: string): string | null {
+        const isBuiltin = _isNodeBuiltin(spec);
+        const builtin = isBuiltin ? spec.replace(/^node:/, "") : "";
+
+        try {
+            const replacement = isBuiltin ? _ownBrowserReplacement(spec, moduleId) : undefined;
+            if (isBuiltin && replacement === undefined) {
+                if (builtin === "os") {
+                    return osShimModuleId;
+                }
+
+                // A package of the same name stands in for it, when the project has one: "events", "util",
+                // "buffer" -- the trailing "/" is what has Node look past its own
+                return _enqueueDependency(_resolveBrowserDependency(builtin + "/", moduleId, cwd));
+            }
+
+            return _enqueueDependency(replacement !== undefined ? replacement : _resolveBrowserDependency(spec, moduleId, cwd));
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function _enqueueDependency(resolved: string | false): string {
+        return resolved === false ? emptyModuleId : _enqueue(resolved);
+    }
+
     function _enqueue(filePath: string): string {
         const id = filePath.indexOf("/__tripwire__/") === 0 ? filePath : _normalizeModuleId(filePath);
         if (!queued[id]) {
@@ -1172,8 +1478,7 @@ export function _createBrowserWorkerModuleGraph(entryFiles: string[], cwd: strin
     // walk is seeded from this same list so they're actually instrumented, not just fetched.
     const coverageOnlyIds: string[] = [];
     if (parsed && parsed.coverage) {
-        const coverageSrcFiles = findMatchingFiles(_coverageSrcPatterns(parsed), cwd);
-        arrForEach(coverageSrcFiles, (filePath: string) => {
+        arrForEach(_findCoverageSources(parsed, cwd), (filePath: string) => {
             coverageOnlyIds.push(_enqueue(filePath));
         });
     }
@@ -1209,9 +1514,11 @@ export function _createBrowserWorkerModuleGraph(entryFiles: string[], cwd: strin
             continue;
         }
         if (ext === ".node") {
-            throw _userError("Native module is not supported in browser/worker target: " + moduleId, [
-                "Run this suite with --target node, or exclude the file that pulls it in with --ignore."
-            ]);
+            // Fails only if it is reached, as one a page cannot find does
+            modules[moduleId] = "throw new Error(" + JSON.stringify("A native module (" + path.basename(moduleId) +
+                ") cannot be loaded in a browser or a worker: run what needs it with --target node") + ");";
+            _toModuleAssetUrl(moduleId, cwd, moduleUrls);
+            continue;
         }
 
         // eslint-disable-next-line security/detect-non-literal-fs-filename
@@ -1222,9 +1529,9 @@ export function _createBrowserWorkerModuleGraph(entryFiles: string[], cwd: strin
              * support files are debuggable in browser DevTools; skipped for puppeteer runs
              * (see generateSourceMaps above).
              */
-            source = _transpileTypeScriptSourceWithMap(moduleId, source, cwd, parsed && parsed.project ? parsed.project : undefined, generateSourceMaps);
+            source = _transpileTypeScriptSourceWithMap(moduleId, source, cwd, parsed, generateSourceMaps);
         }
-        source = source.replace(/require\s*\(\s*["']([^"']+)["']\s*\)/g, (_match, spec) => {
+        source = _isBrowserifyBundle(source) ? source : source.replace(_rRequireCall, (match, before, spec) => {
             if (spec === tripwirePackageName) {
                 // Redirect internal self-references (e.g. core/src/assert/assertClass.ts's
                 // own `import { X } from "@nevware21/tripwire"`) straight to the moduleId
@@ -1234,24 +1541,15 @@ export function _createBrowserWorkerModuleGraph(entryFiles: string[], cwd: strin
                 // drive-letter casing with the path already computed here) and reintroduce
                 // a second, disconnected copy of core's internals. Already enqueued as part
                 // of this function's setup, so no _enqueue() call needed here.
-                return "require(" + JSON.stringify(tripwireModuleId) + ")";
+                return before + "require(" + JSON.stringify(tripwireModuleId) + ")";
             }
             if (spec === "@nevware21/chromacon") {
                 _enqueue(chromaconBrowserModuleId);
-                return "require(" + JSON.stringify(chromaconBrowserModuleId) + ")";
+                return before + "require(" + JSON.stringify(chromaconBrowserModuleId) + ")";
             }
-            if (spec === "os") {
-                _enqueue(osShimModuleId);
-                return "require(" + JSON.stringify(osShimModuleId) + ")";
-            }
-            if (_isNodeBuiltin(spec)) {
-                throw _userError("Node builtin module '" + spec + "' is not supported in browser/worker target (required by " + moduleId + ")", [
-                    "Browsers and workers have no '" + spec + "' -- guard the import behind a target check, or run with --target node."
-                ]);
-            }
-            const resolved = _resolveBrowserDependency(spec, moduleId, cwd);
-            const depId = _enqueue(resolved);
-            return "require(" + JSON.stringify(depId) + ")";
+
+            const depId = _requiredId(spec, moduleId);
+            return depId ? before + "require(" + JSON.stringify(depId) + ")" : match;
         });
 
         source = _rewriteModuleDebugUrls(moduleId, source, cwd, rawAssets);
@@ -1261,7 +1559,7 @@ export function _createBrowserWorkerModuleGraph(entryFiles: string[], cwd: strin
     if (_isTTY) {
         process.stdout.write("\r" + " ".repeat(120) + "\r");
     }
-    const elapsedMs = Date.now() - _graphStart;
+    const elapsedMs = runnerNow() - _graphStart;
     console.log(gray("  Module graph: ") + brightCyan(_processed + " modules") + gray(" processed, ") + brightCyan(Object.keys(modules).length + " unique") + gray(" in graph ") + brightCyan("(" + elapsedMs + "ms)"));
 
     return {
@@ -1273,6 +1571,20 @@ export function _createBrowserWorkerModuleGraph(entryFiles: string[], cwd: strin
         rawAssets,
         elapsedMs
     };
+}
+
+/**
+ * A module's call of its own require(), with what is before it: not one of a method of that name
+ * (`loader.require("os")`), which is passed what was written, nor of a function whose name ends with it.
+ */
+const _rRequireCall = /(^|[^.\w$]|\.\.\.)require\s*\(\s*["']([^"']+)["']\s*\)/g;
+
+/**
+ * Whether a source is a bundle browserify made, whose modules have a `require` of their own that looks up
+ * the bundle's other modules by the names they were written with, which are then to be left as they are.
+ */
+function _isBrowserifyBundle(source: string): boolean {
+    return /\{\s*["']?[\w./-]+["']?\s*:\s*\[\s*function\s*\(\s*require\s*,\s*module\s*,\s*exports\s*\)/.test(source);
 }
 
 function _isNodeBuiltin(request: string): boolean {
@@ -1383,8 +1695,8 @@ function _resolveTripwireModulePath(cwd: string, preferSource: boolean): string 
     ]);
 }
 
-function _transpileTypeScriptSourceWithMap(filePath: string, source: string, cwd: string, projectPath?: string, generateMap = true) {
-    return _getCompileProvider().transpile(filePath, source, cwd, generateMap, projectPath);
+function _transpileTypeScriptSourceWithMap(filePath: string, source: string, cwd: string, parsed: any, generateMap: boolean) {
+    return _getCompileProvider().transpile(filePath, source, cwd, generateMap, (parsed && parsed.project) || undefined, (parsed && parsed.tsconfigOverrides) || undefined);
 }
 
 /**

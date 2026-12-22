@@ -6,6 +6,7 @@
  * Licensed under the MIT license.
  */
 
+import { arrIndexOf, arrSome } from "@nevware21/ts-utils";
 import { ITestCase } from "../../interfaces/suite/ITestCase";
 import { ITestFilter } from "../interfaces/ITestFilter";
 import { ITestSuite } from "../interfaces/ITestSuite";
@@ -25,22 +26,12 @@ export function createSuiteIDFilter(ids: string[]): ITestFilter {
             return false;
         }
 
-        for (let i = 0; i < ids.length; i++) {
-            if (ids[i] === id) {
-                return true;
-            }
-        }
-        return false;
+        return arrIndexOf(ids, id) !== -1;
     }
 
     // Helper to check if suite has any matching descendants
     function hasMatchingDescendant(suite: ITestSuite): boolean {
-        for (let i = 0; i < suite.suites.length; i++) {
-            if (idMatches(suite.suites[i].id) || hasMatchingDescendant(suite.suites[i])) {
-                return true;
-            }
-        }
-        return false;
+        return arrSome(suite.suites, (child) => idMatches(child.id) || hasMatchingDescendant(child));
     }
 
     return {
@@ -84,29 +75,12 @@ export function createTestIDFilter(ids: string[]): ITestFilter {
         if (!id) {
             return false;
         }
-        for (let i = 0; i < ids.length; i++) {
-            if (ids[i] === id) {
-                return true;
-            }
-        }
-        return false;
+        return arrIndexOf(ids, id) !== -1;
     }
 
     // Helper to check if suite has any matching descendant tests
     function hasMatchingTestDescendant(suite: ITestSuite): boolean {
-        for (let i = 0; i < suite.tests.length; i++) {
-            if (idMatches(suite.tests[i].id)) {
-                return true;
-            }
-        }
-
-        for (let i = 0; i < suite.suites.length; i++) {
-            if (hasMatchingTestDescendant(suite.suites[i])) {
-                return true;
-            }
-        }
-
-        return false;
+        return arrSome(suite.tests, (test) => idMatches(test.id)) || arrSome(suite.suites, (child) => hasMatchingTestDescendant(child));
     }
 
     return {

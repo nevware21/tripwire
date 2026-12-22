@@ -7,7 +7,7 @@
  */
 
 import {
-    arrForEach, arrIndexOf, arrSlice, isArray, isIterable, isIterator, isObject,
+    arrForEach, arrIndexOf, arrSlice, arrSome, isArray, isIterable, isIterator, isObject,
     isStrictNullOrUndefined, isString, iterForOf, objForEachKey, strIndexOf
 } from "@nevware21/ts-utils";
 import { IAssertScope } from "../interface/IAssertScope";
@@ -78,14 +78,7 @@ export function anyValuesFunc<R>(_scope: IAssertScope): ValuesFn<R> {
         //     scope.fatal("expected at least one value to be provided {expectedValues}");
         // }
 
-        let found = false;
-        arrForEach(expectedValues, (key) => {
-            if (compareFn(checkValue, key) !== -1) {
-                // Found at least one key
-                found = true;
-                return -1;
-            }
-        });
+        const found = arrSome(expectedValues, (key) => compareFn(checkValue, key) !== -1);
 
         context.set("expectedValues", expectedValues);
         context.set("checkValues", checkValue);
