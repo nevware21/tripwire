@@ -26,6 +26,14 @@ describe("CLI argument parsing", () => {
             assert.isTrue(parse([], { timeout: 10, spec: [] } as ITripwireConfig).help);
         });
 
+        it("should mark help nobody asked for as a run with no tests, and no other", () => {
+            assert.isTrue(parse([]).noTests);
+            assert.isTrue(parse([], { timeout: 10, spec: [] } as ITripwireConfig).noTests);
+            assert.isFalse(!!parse(["--help"]).noTests);
+            assert.isFalse(!!parse(["help"]).noTests);
+            assert.isFalse(!!parse(["spec.ts"]).noTests);
+        });
+
         it("should run the config file's test files when given no arguments", () => {
             const parsed = parse([], { spec: [ "test/**/*.test.ts" ], bail: true } as ITripwireConfig);
 
@@ -274,11 +282,26 @@ describe("CLI argument parsing", () => {
     });
 
     describe("--grep and --fgrep", () => {
-        it("should build a case-insensitive RegExp from --grep", () => {
-            const parsed = parse(["spec.ts", "--grep", "My Test"]);
+        it("should build a RegExp that minds the case from --grep, as Mocha does", () => {
+            const parsed = parse(["spec.ts", "--grep", "My T.st"]);
 
             assert.equal(parsed.grep.length, 1);
-            assert.isTrue(parsed.grep[0].test("my test"), "the pattern should be case-insensitive");
+            assert.isTrue(parsed.grep[0].test("runs My Test"));
+            assert.isFalse(parsed.grep[0].test("runs my test"), "the case differs");
+        });
+
+        it("should take the flags of a --grep written as /pattern/flags, as Mocha does", () => {
+            const grep = parse(["spec.ts", "--grep", "/^my t.st/i", "-g", "/a\\/b/", "--grep=/src/other"]).grep;
+
+            assert.isTrue(grep[0].test("My Test"));
+            assert.isFalse(grep[0].test("in My Test"));
+            assert.isTrue(grep[1].test("a/b"));
+            assert.isFalse(grep[1].test("A/B"));
+            assert.isTrue(grep[2].test("in /src/other/file"), "one with no slash at its end but for flags is a pattern as it is");
+
+            const global = parse(["spec.ts", "--grep", "/x/gy"]).grep[0];
+            assert.isTrue(global.test("ax") && global.test("ax"), "it matches as often as it is asked, wherever in the title");
+            assert.includes(parse(["spec.ts", "--grep", "/(/i"]).error, "Invalid value for --grep: /(/i");
         });
 
         it("should accumulate several patterns", () => {
@@ -290,6 +313,7 @@ describe("CLI argument parsing", () => {
 
             assert.equal(parsed.grep.length, 1);
             assert.isTrue(parsed.grep[0].test("a.b(c)"), "the literal text should match");
+            assert.isFalse(parsed.grep[0].test("A.B(C)"), "with its case");
             assert.isFalse(parsed.grep[0].test("axbXcY"), "the regex metacharacters should have been escaped");
         });
 
@@ -297,8 +321,10 @@ describe("CLI argument parsing", () => {
             const parsed = parse(["spec.ts", "--grep", "fromCli"], { grep: ["fromConfig"] } as ITripwireConfig);
 
             assert.equal(parsed.grep.length, 2);
-            assert.isTrue(parsed.grep[0].test("FROMCONFIG"));
-            assert.isTrue(parsed.grep[1].test("FROMCLI"));
+            assert.isTrue(parsed.grep[0].test("fromConfig"));
+            assert.isFalse(parsed.grep[0].test("FROMCONFIG"));
+            assert.isTrue(parsed.grep[1].test("fromCli"));
+            assert.isTrue(parse(["spec.ts"], { grep: ["/fromConfig/i"] } as ITripwireConfig).grep[0].test("FROMCONFIG"));
         });
 
         it("should silently drop an unparseable pattern from the config file", () => {

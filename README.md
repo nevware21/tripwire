@@ -156,8 +156,8 @@ is versioned in lockstep:
 ```
 
 A `/// <reference types="@nevware21/tripwire/globals" />` in any one file, or a side-effect
-`import "@nevware21/tripwire/globals"` (which also installs the names at runtime, for files not
-run through the CLI), both work as well. Or skip the globals entirely and import what you use --
+`import "@nevware21/tripwire/globals.js"` (which also installs the names at runtime, for files not
+run through the CLI, and needs its `.js` in an ES module), both work as well. Or skip the globals entirely and import what you use --
 that never collides with another framework:
 
 ```ts

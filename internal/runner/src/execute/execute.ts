@@ -20,13 +20,13 @@ import { _startServer } from "../server/server";
 import { IServer } from "../interfaces/IServer";
 import { ITripwireModule } from "../interfaces/ITripwireModule";
 import { _preloadModules } from "./preloadModules";
-import { _containsTypeScript } from "../internal/containsTypeScript";
+import { _containsTypeScript, _isTypeScriptFile } from "../internal/containsTypeScript";
 import { _installGlobalApi } from "../internal/applyGlobal";
 import { createGrepFilter, applyFilters } from "../shared/filters";
 import { createBailListener } from "../shared/bailListener";
 import { mergeBrowserThemes } from "../shared/browserTheme";
 import { failureLines } from "../shared/failureStack";
-import { arrFilter, arrForEach, arrMap, arrSome, asString, objKeys, strIndexOf } from "@nevware21/ts-utils";
+import { arrFilter, arrForEach, arrIndexOf, arrMap, arrSome, asString, objKeys, strIndexOf } from "@nevware21/ts-utils";
 import { _resolveServerPolicy } from "../internal/resolveServerPolicy";
 import { _createRunnerHost } from "./runnerHost";
 import { _loadUxProvider } from "../client/loadUxProvider";
@@ -40,12 +40,15 @@ import { createUiSettingsStore } from "./uiSettings";
 import { _reportLateRejection, _reportUnhandledRejections, createRejectionTracker, IRejectionTracker } from "./rejectionTracker";
 import { watchFiles } from "./targetSessionCache";
 import { createUncaughtTracker, IUncaughtTracker, _reportLateError } from "./uncaughtTracker";
+import { createExitGuard, IExitGuard } from "./exitGuard";
+import { _logLine, _setRunLog } from "./runLog";
 import { _reportCliError } from "../cli/errorReport";
 import { clearMappedStacks, mapNodeError, mapNodeStack } from "./stackPositions";
 import { afterTimerTick, runnerNow } from "../shared/timers";
 import { _launchPuppeteerBrowser, _runPuppeteerOnce, _runPuppeteerTarget, _warmUpPuppeteerBrowser } from "./puppeteer";
 import { _startGraphWorker } from "./graphWorker";
 import { trackLoadedFiles } from "./loadedFiles";
+import { _compileSyntaxError } from "./syntaxErrors";
 import { _readPackageName } from "../internal/readPackage";
 
 // This module is ESM (import/export), so there's no bare `require` in scope to read `.cache`
@@ -151,10 +154,10 @@ function _hasBraces(pattern: string): boolean {
  * beneath it. Shared by the node and browser/worker execution paths.
  */
 function _reportMatchedFiles(files: string[], showFiles: boolean, cwd: string): void {
-    console.log(brightCyan("Matched " + files.length + " file(s)"));
+    _logLine(brightCyan("Matched " + files.length + " file(s)"));
     if (showFiles) {
         arrForEach(files, (file) => {
-            console.log("  - " + gray(_normalizePath(path.relative(cwd, file))));
+            _logLine("  - " + gray(_normalizePath(path.relative(cwd, file))));
         });
     }
 }
@@ -175,14 +178,14 @@ function _reportCompileCache(): void {
         // `reason` is set on a reuse only for the one case where reusing was not the whole story:
         // the compiled output was still good, but the run that produced it never type-checked, so
         // this run had to.
-        console.log(cyan("Compile cache: ") + green("reused") +
+        _logLine(cyan("Compile cache: ") + green("reused") +
             gray(status.checkSkipped ? " -- nothing changed, type-check skipped" : (status.reason ? " -- nothing changed, but " + status.reason : " -- nothing changed")));
     } else if (status.state === "rebuilt") {
-        console.log(cyan("Compile cache: ") + brightCyan("rebuilt") + gray(status.reason ? " -- " + status.reason : ""));
+        _logLine(cyan("Compile cache: ") + brightCyan("rebuilt") + gray(status.reason ? " -- " + status.reason : ""));
     } else if (status.state === "isolated") {
         // Files have not been required yet when this prints, so there is no hit/miss count to give:
         // each one is reused or compiled as it loads.
-        console.log(cyan("Compile cache: ") + green("isolated") + gray(status.reason ? " -- " + status.reason : ""));
+        _logLine(cyan("Compile cache: ") + green("isolated") + gray(status.reason ? " -- " + status.reason : ""));
     }
 }
 
@@ -291,14 +294,14 @@ function _reportHookFailures(summary: any, failOnHook: boolean): boolean {
     const label = failures.length + " hook" + (failures.length === 1 ? "" : "s");
 
     if (!failOnHook) {
-        console.log("");
-        console.log(yellow(label + " failed during this run, which does not fail on " + (failures.length === 1 ? "it" : "them") + ": ") + bold(yellow("--no-fail-on-hook")) + yellow(" is set."));
+        _logLine("");
+        _logLine(yellow(label + " failed during this run, which does not fail on " + (failures.length === 1 ? "it" : "them") + ": ") + bold(yellow("--no-fail-on-hook")) + yellow(" is set."));
         return false;
     }
 
-    console.log("");
-    console.log(red(bold("  Hook failures (" + label + "):")));
-    console.log("");
+    _logLine("");
+    _logLine(red(bold("  Hook failures (" + label + "):")));
+    _logLine("");
 
     for (let lp = 0; lp < failures.length; lp++) {
         const failure = failures[lp];
@@ -310,7 +313,7 @@ function _reportHookFailures(summary: any, failOnHook: boolean): boolean {
 
         console.error("  " + red((lp + 1) + ") " + where + (failure.timedOut ? " -- timed out" : "")));
         _printSummaryFailure(failure);
-        console.log("");
+        _logLine("");
     }
 
     console.error(red(bold("Run failed: " + label + " failed.")) + gray(" (--no-fail-on-hook only warns of it)"));
@@ -332,14 +335,14 @@ function _reportUncaughtErrors(summary: any): boolean {
 
     const label = errors.length + (errors.length === 1 ? " error" : " errors");
 
-    console.log("");
-    console.log(red(bold("  Uncaught errors (" + label + "):")));
-    console.log("");
+    _logLine("");
+    _logLine(red(bold("  Uncaught errors (" + label + "):")));
+    _logLine("");
 
     arrForEach(errors, (error, idx) => {
         console.error("  " + red((idx + 1) + ") " + (error.after ? "after " + error.after : "before the tests started")));
         _printSummaryFailure(error);
-        console.log("");
+        _logLine("");
     });
 
     console.error(red(bold("Run failed: " + label + " that nothing caught, thrown while no test was running.")));
@@ -360,9 +363,9 @@ function _reportUncaughtErrors(summary: any): boolean {
  * nothing.
  */
 function _reportAndFinalize(summary: any, totalElapsed: number, breakdown: Array<[string, number]>, parsed: any): number {
-    console.log("");
-    console.log("Run summary: total=" + summary.total + " passed=" + summary.passed + " failed=" + summary.failed + " skipped=" + summary.skipped + " pending=" + summary.pending + " duration=" + summary.duration + "ms");
-    console.log(gray("Total elapsed: ") + brightCyan(totalElapsed + "ms") + _formatTimingBreakdown(breakdown));
+    _logLine("");
+    _logLine("Run summary: total=" + summary.total + " passed=" + summary.passed + " failed=" + summary.failed + " skipped=" + summary.skipped + " pending=" + summary.pending + " duration=" + summary.duration + "ms");
+    _logLine(gray("Total elapsed: ") + brightCyan(totalElapsed + "ms") + _formatTimingBreakdown(breakdown));
 
     // Reported before the "no tests were executed" bail-out below: a `before` hook that threw is
     // itself the most likely reason nothing ran, so it's the more useful message of the two.
@@ -374,8 +377,8 @@ function _reportAndFinalize(summary: any, totalElapsed: number, breakdown: Array
         if (grep.length) {
             // Tests were registered, the filter just matched none of them -- pointing at module
             // resolution here would send the reader looking in entirely the wrong place.
-            const patterns = arrMap(grep, (pattern: RegExp) => pattern.source).join(", ");
-            console.error("No tests matched " + (parsed.invert ? "--invert " : "") + "--grep " + patterns + ". Check the pattern, or drop it to run the full suite.");
+            const patterns = arrMap(grep, (pattern: RegExp) => pattern.flags ? asString(pattern) : pattern.source).join(", ");
+            console.error("No tests matched " + (parsed.invert ? "--invert " : "") + "--grep " + patterns + ". Check the pattern, and its case, or drop it to run the full suite.");
         } else {
             console.error("No tests were executed. Verify imports resolve to the same tripwire runtime and that your files register tests.");
         }
@@ -436,6 +439,7 @@ function _watchKey(filePath: string): string {
 
 export async function _execute(tripwire: ITripwireModule, parsed: any) {
     const target = parsed.target || "node";
+    _setRunLog(parsed.reporter);
 
     // Before anything is compiled, served or launched: a custom reporter module is a node-side
     // require(), and the browser/worker targets build their reporters inside the page/worker.
@@ -485,14 +489,14 @@ async function _executeNode(tripwire: ITripwireModule, parsed: any): Promise<num
                 throw e;
             }
 
-            console.log("");
+            _logLine("");
             _reportCliError(e, { debugStack: !!parsed.debugStack, cwd: cwd });
         } finally {
             loaded.stop();
         }
 
-        console.log("");
-        console.log(cyan("Watching ") + brightCyan(filesToWatch.length + " file(s)") + cyan(" for changes... ") + gray("(Ctrl+C to stop)"));
+        _logLine("");
+        _logLine(cyan("Watching ") + brightCyan(filesToWatch.length + " file(s)") + cyan(" for changes... ") + gray("(Ctrl+C to stop)"));
 
         await new Promise<void>((resolve) => {
             const watcher = watchFiles(filesToWatch, () => {
@@ -518,6 +522,7 @@ async function _executeNodeOnce(tripwire: ITripwireModule, parsed: any): Promise
     // name such as localhost, which it has to look up
     const tracker = createRejectionTracker(process, process.execArgv, _startNodeOptions, _reportLateRejection);
     const uncaught = createUncaughtTracker(process, _reportLateError);
+    const exitGuard = createExitGuard(process);
     let reported = false;
 
     async function reportRejections() {
@@ -533,22 +538,23 @@ async function _executeNodeOnce(tripwire: ITripwireModule, parsed: any): Promise
     }
 
     try {
-        return await _runNodeOnce(tripwire, parsed, tracker, uncaught, reportRejections);
+        return await _runNodeOnce(tripwire, parsed, tracker, uncaught, exitGuard, reportRejections);
     } finally {
         // A run that threw -- a test file that failed to load, say -- still names what it left, and as after
         // any run the tracker listens on until the next run's replaces it: a timer or a socket the tests left
         // can still reject, which must not end the process, or a watch, either
         await reportRejections();
         uncaught.finish(!!parsed.watch);
+        exitGuard.finish();
     }
 }
 
 /**
  * The run itself, for {@link _executeNodeOnce}: `rejections` is the tracker it made, or null, `uncaught`
- * the one of the errors nothing catches, and `reportRejections` names what the run left, the first time it
- * is called.
+ * the one of the errors nothing catches, `exitGuard` that of a process that ends too soon, and
+ * `reportRejections` names what the run left, the first time it is called.
  */
-async function _runNodeOnce(tripwire: ITripwireModule, parsed: any, rejections: IRejectionTracker | null, uncaught: IUncaughtTracker, reportRejections: () => Promise<void>): Promise<{ exitCode: number, watchFiles: string[] }> {
+async function _runNodeOnce(tripwire: ITripwireModule, parsed: any, rejections: IRejectionTracker | null, uncaught: IUncaughtTracker, exitGuard: IExitGuard, reportRejections: () => Promise<void>): Promise<{ exitCode: number, watchFiles: string[] }> {
     // One iteration of a `--watch` loop is one resolve pass. The cached filesystem walk is shared
     // *within* a pass (several callers resolve the same root); it must not survive into the next
     // one, or a test file created since the last iteration is never discovered -- the whole point
@@ -586,8 +592,9 @@ async function _runNodeOnce(tripwire: ITripwireModule, parsed: any, rejections: 
     _reportMatchedFiles(files, !!parsed.showFiles, cwd);
 
     // A TypeScript preload (`--require ./test/setup.ts`) is compiled by the hook below, as the test files
-    // are, so it is registered for one even when every test file is JavaScript
-    const hasTypeScript = _containsTypeScript(files) || _containsTypeScript(preload);
+    // are, so it is registered for one even when every test file is JavaScript. It also does the type-check,
+    // which is of every TypeScript file, those Node compiles too
+    const hasTypeScript = _containsTypeScript(files) || _containsTypeScript(preload) || (!!parsed.compile && arrSome(files, _isTypeScriptFile));
 
     if (hasTypeScript) {
         // `--compile`/`--type-check` used to also run a separate `tsc --noEmit` child process
@@ -597,7 +604,7 @@ async function _runNodeOnce(tripwire: ITripwireModule, parsed: any, rejections: 
         // the Program it has to build anyway for emission -- same "fail the run on type
         // errors" behavior, without paying for a redundant second parse/check pass.
         if (parsed.compile) {
-            console.log(cyan("Type-checking TypeScript project:") + " " + gray(path.resolve(cwd, parsed.project || "tsconfig.json")));
+            _logLine(cyan("Type-checking TypeScript project:") + " " + gray(path.resolve(cwd, parsed.project || "tsconfig.json")));
         }
 
         const compileStart = runnerNow();
@@ -619,7 +626,7 @@ async function _runNodeOnce(tripwire: ITripwireModule, parsed: any, rejections: 
             const checked = _checkTypeCheckScope(files, parsed, cwd);
 
             if (checked > 0) {
-                console.log(cyan("Type-check completed in ") + brightCyan((runnerNow() - compileStart) + "ms"));
+                _logLine(cyan("Type-check completed in ") + brightCyan((runnerNow() - compileStart) + "ms"));
             }
         }
 
@@ -662,7 +669,7 @@ async function _runNodeOnce(tripwire: ITripwireModule, parsed: any, rejections: 
                     // Node test runs use this as a shared background API server, whose address is not
                     // the run's to show -- but a request it refused is, with the name to allow
                     if (strIndexOf(replaceAnsi(asString(msg), ""), "Refused ") === 0) {
-                        console.log(msg);
+                        _logLine(msg);
                     }
                 },
                 getHomePageHtml: () => "<html><body>Tripwire Node Runner</body></html>",
@@ -755,6 +762,8 @@ async function _runNodeOnce(tripwire: ITripwireModule, parsed: any, rejections: 
         }
 
         uncaught.attach(runner);
+        runner.addListener(exitGuard.listener);
+        exitGuard.attach(runner);
 
         // Both shared with the browser and worker targets (src/shared/) so `--grep`/`--invert`
         // match the same titles and `--bail` aborts on the same condition everywhere.
@@ -887,10 +896,10 @@ async function _executeBrowserWorkerPuppeteerWatch(parsed: any, target: string):
     const hasTypeScript = _containsTypeScript(files);
     _setGraphTypeCheck(!!parsed.compile && hasTypeScript);
     if (parsed.compile && hasTypeScript) {
-        console.log(cyan("Type-checking TypeScript project:") + " " + gray(path.resolve(cwd, parsed.project || "tsconfig.json")));
+        _logLine(cyan("Type-checking TypeScript project:") + " " + gray(path.resolve(cwd, parsed.project || "tsconfig.json")));
     }
 
-    console.log(cyan("Launching ") + brightCyan(target) + cyan(" target via Puppeteer (--watch)..."));
+    _logLine(cyan("Launching ") + brightCyan(target) + cyan(" target via Puppeteer (--watch)..."));
 
     // Lazy, staleness-checking builders -- the same shape the interactive (open/manual) branch
     // above uses, since this session needs to stay correct across many rebuilds, not just build
@@ -939,8 +948,8 @@ async function _executeBrowserWorkerPuppeteerWatch(parsed: any, target: string):
             } catch (e) {
                 built = false;
                 mends = _userErrorFiles(e);
-                console.log("");
-                console.log(red("Compile failed: ") + String(e && (e as any).message ? (e as any).message : e));
+                _logLine("");
+                _logLine(red("Compile failed: ") + String(e && (e as any).message ? (e as any).message : e));
             }
 
             if (built) {
@@ -960,7 +969,7 @@ async function _executeBrowserWorkerPuppeteerWatch(parsed: any, target: string):
                     }
 
                     // The tests failed to load, or stopped their page: the next change may put that right
-                    console.log("");
+                    _logLine("");
                     _reportCliError(e, { debugStack: !!parsed.debugStack, cwd: cwd });
                 }
             }
@@ -980,8 +989,8 @@ async function _executeBrowserWorkerPuppeteerWatch(parsed: any, target: string):
 
                 filesToWatch = filesToWatch.concat(arrFilter(_collectProjectFiles(cwd, mends, []), (file) => !watching[_watchKey(file)]));
             }
-            console.log("");
-            console.log(cyan("Watching ") + brightCyan(filesToWatch.length + " file(s)") + cyan(" for changes... ") + gray("(Ctrl+C to stop)"));
+            _logLine("");
+            _logLine(cyan("Watching ") + brightCyan(filesToWatch.length + " file(s)") + cyan(" for changes... ") + gray("(Ctrl+C to stop)"));
 
             await new Promise<void>((resolve) => {
                 const watcher = watchFiles(filesToWatch, () => {
@@ -1075,7 +1084,7 @@ async function _executeBrowserWorkerOnce(parsed: any, target: string): Promise<{
         _setGraphTypeCheck(!!parsed.compile && hasTypeScript);
 
         if (parsed.compile && hasTypeScript) {
-            console.log(cyan("Type-checking TypeScript project:") + " " + gray(path.resolve(cwd, parsed.project || "tsconfig.json")));
+            _logLine(cyan("Type-checking TypeScript project:") + " " + gray(path.resolve(cwd, parsed.project || "tsconfig.json")));
 
             // The project is the unit of compilation, but the run executes whatever the glob
             // matched. A matched file outside the project is transpiled by being appended to
@@ -1085,9 +1094,9 @@ async function _executeBrowserWorkerOnce(parsed: any, target: string): Promise<{
         }
 
         if (browserLaunch === "puppeteer") {
-            console.log(cyan("Launching ") + brightCyan(target) + cyan(" target via Puppeteer..."));
+            _logLine(cyan("Launching ") + brightCyan(target) + cyan(" target via Puppeteer..."));
         } else {
-            console.log(cyan("Launching ") + brightCyan(target) + cyan(" target via browser UI (mode: ") + brightCyan(browserLaunch) + cyan(", style: ") + brightCyan(browserStyle) + cyan(")..."));
+            _logLine(cyan("Launching ") + brightCyan(target) + cyan(" target via browser UI (mode: ") + brightCyan(browserLaunch) + cyan(", style: ") + brightCyan(browserStyle) + cyan(")..."));
         }
 
         /*
@@ -1191,10 +1200,10 @@ async function _executeBrowserWorkerOnce(parsed: any, target: string): Promise<{
     }
 
     if (browserLaunch === "puppeteer") {
-        console.log(gray("Ready to run tests after ") + brightCyan((prepElapsed + compileElapsed) + "ms")
+        _logLine(gray("Ready to run tests after ") + brightCyan((prepElapsed + compileElapsed) + "ms")
             + _formatTimingBreakdown([["prep", prepElapsed], ["compile", compileElapsed]]));
     } else {
-        console.log(gray("Ready after ") + brightCyan(prepElapsed + "ms") + gray(" -- each target's test modules build on first request."));
+        _logLine(gray("Ready after ") + brightCyan(prepElapsed + "ms") + gray(" -- each target's test modules build on first request."));
     }
 
     const { summary, testMs, reportMs } = browserLaunch === "puppeteer"
@@ -1320,7 +1329,7 @@ function _resolvePreloadPathsForBrowser(preloadModules: string[], cwd: string): 
     return preloadFiles;
 }
 
-export function _createBrowserWorkerModuleGraph(entryFiles: string[], cwd: string, parsed: any): { modules: Record<string, string>, entryIds: string[], tripwireModuleId: string, coverageOnlyIds: string[], moduleUrls: Record<string, string>, rawAssets: Record<string, string>, elapsedMs: number } {
+export function _createBrowserWorkerModuleGraph(entryFiles: string[], cwd: string, parsed: any): IBrowserWorkerModuleGraph {
     // Every call here is either the first build for a target or one targetSessionCache.ts
     // already decided is genuinely needed (a file's mtime or the entry-file list changed) --
     // never a redundant/speculative one -- so unconditionally discarding the TypeScript compile
@@ -1357,14 +1366,15 @@ export function _createBrowserWorkerModuleGraph(entryFiles: string[], cwd: strin
     const generateSourceMaps = !!(parsed && parsed.coverage)
         || (!!(parsed && parsed.sourceMaps) && parsed.browserLaunch !== "puppeteer");
     const modules: Record<string, string> = {};
+    const requires: Record<string, Record<string, string>> = {};
     const queued: Record<string, boolean> = {};
     const entryIds: string[] = [];
     const queue: string[] = [];
     // Each module is served as a real, individually-fetchable network resource (a
     // <script>/importScripts URL) rather than eval'd from an inlined JSON payload.
-    // moduleUrls maps moduleId (the require()-rewritten id, an absolute fs path or
-    // virtual /__tripwire__/... id) -> the URL its wrapped, executable content is served
-    // at. rawAssets maps a synthetic URL -> absolute fs path for sibling files (e.g.
+    // moduleUrls maps moduleId (an absolute fs path or virtual /__tripwire__/... id)
+    // -> the URL its wrapped, executable content is served
+    // at. requires maps it to what each module it requires is, by the name it has it by. rawAssets maps a synthetic URL -> absolute fs path for sibling files (e.g.
     // vendor .js.map files) that need to be served unmodified, by URL, for DevTools to
     // resolve "view original source" -- these are never require()'d, so they only need a
     // URL, not a moduleId.
@@ -1434,9 +1444,9 @@ export function _createBrowserWorkerModuleGraph(entryFiles: string[], cwd: strin
 
     /**
      * The module id a required module is given, or null when there is none to give the page: one of Node's
-     * own, or one that is not installed. The `require` is then left as it is written, and fails as it would
-     * in Node for a module that is not there, when -- and only if -- it is reached: so a guarded one, or one
-     * that is only in a string or a comment, does no harm.
+     * own, or one that is not installed. The `require` then fails as it would in Node for a module that is not
+     * there, when -- and only if -- it is reached: so a guarded one, or one that is only in a string or a
+     * comment, does no harm.
      */
     function _requiredId(spec: string, moduleId: string): string | null {
         const isBuiltin = _isNodeBuiltin(spec);
@@ -1458,6 +1468,39 @@ export function _createBrowserWorkerModuleGraph(entryFiles: string[], cwd: strin
         } catch (e) {
             return null;
         }
+    }
+
+    /**
+     * What each `require` a module calls with a name of its own is given, by that name. The source keeps the
+     * names it was written with, as the page looks them up in this (see moduleLoader.ts): so one that is only in
+     * a string or a comment is not touched, and one that is another function's is passed what was written.
+     */
+    function _findRequires(source: string, moduleId: string): Record<string, string> {
+        const found: Record<string, string> = {};
+        source.replace(_rRequireCall, (match, _before, spec) => {
+            if (spec === tripwirePackageName) {
+                // Redirect internal self-references (e.g. core/src/assert/assertClass.ts's
+                // own `import { X } from "@nevware21/tripwire"`) straight to the moduleId
+                // already resolved above, instead of independently re-resolving the
+                // package by name -- which would land back on the dist bundle (or, even if
+                // it happened to resolve to the same source file, could disagree on Windows
+                // drive-letter casing with the path already computed here) and reintroduce
+                // a second, disconnected copy of core's internals. Already enqueued as part
+                // of this function's setup, so no _enqueue() call needed here.
+                found[spec] = tripwireModuleId;
+            } else if (spec === "@nevware21/chromacon") {
+                found[spec] = _enqueue(chromaconBrowserModuleId);
+            } else {
+                const depId = _requiredId(spec, moduleId);
+                if (depId) {
+                    found[spec] = depId;
+                }
+            }
+
+            return match;
+        });
+
+        return found;
     }
 
     function _enqueueDependency(resolved: string | false): string {
@@ -1486,11 +1529,23 @@ export function _createBrowserWorkerModuleGraph(entryFiles: string[], cwd: strin
     // of these once at runtime purely to trigger its module-load side effects (see
     // coverageOnlyIds' use in frame-mode.ts/workerRunner.ts); provider.ts's own reachability
     // walk is seeded from this same list so they're actually instrumented, not just fetched.
+    // They come once the tests' own graph is walked, so that a file it did not reach is known to be one that
+    // only the coverage asks for.
     const coverageOnlyIds: string[] = [];
-    if (parsed && parsed.coverage) {
-        arrForEach(_findCoverageSources(parsed, cwd), (filePath: string) => {
-            coverageOnlyIds.push(_enqueue(filePath));
-        });
+    let testsWalked = false;
+
+    /** Adds the sources for the coverage, the first time, and whether there is more to process. */
+    function _addCoverageSources(): boolean {
+        if (!testsWalked) {
+            testsWalked = true;
+            if (parsed && parsed.coverage) {
+                arrForEach(_findCoverageSources(parsed, cwd), (filePath: string) => {
+                    coverageOnlyIds.push(_enqueue(filePath));
+                });
+            }
+        }
+
+        return queue.length > 0;
     }
 
     let _processed = 0;
@@ -1499,7 +1554,7 @@ export function _createBrowserWorkerModuleGraph(entryFiles: string[], cwd: strin
         process.stdout.write(gray("  Processing modules [0 done | " + queue.length + " queued]..."));
     }
 
-    while (queue.length > 0) {
+    while (queue.length > 0 || _addCoverageSources()) {
         const moduleId = queue.shift();
         if (!moduleId) {
             continue;
@@ -1539,28 +1594,32 @@ export function _createBrowserWorkerModuleGraph(entryFiles: string[], cwd: strin
              * support files are debuggable in browser DevTools; skipped for puppeteer runs
              * (see generateSourceMaps above).
              */
-            source = _transpileTypeScriptSourceWithMap(moduleId, source, cwd, parsed, generateSourceMaps);
-        }
-        source = _isBrowserifyBundle(source) ? source : source.replace(_rRequireCall, (match, before, spec) => {
-            if (spec === tripwirePackageName) {
-                // Redirect internal self-references (e.g. core/src/assert/assertClass.ts's
-                // own `import { X } from "@nevware21/tripwire"`) straight to the moduleId
-                // already resolved above, instead of independently re-resolving the
-                // package by name -- which would land back on the dist bundle (or, even if
-                // it happened to resolve to the same source file, could disagree on Windows
-                // drive-letter casing with the path already computed here) and reintroduce
-                // a second, disconnected copy of core's internals. Already enqueued as part
-                // of this function's setup, so no _enqueue() call needed here.
-                return before + "require(" + JSON.stringify(tripwireModuleId) + ")";
-            }
-            if (spec === "@nevware21/chromacon") {
-                _enqueue(chromaconBrowserModuleId);
-                return before + "require(" + JSON.stringify(chromaconBrowserModuleId) + ")";
-            }
+            try {
+                source = _transpileTypeScriptSourceWithMap(moduleId, source, cwd, parsed, generateSourceMaps);
+            } catch (e) {
+                const failure = _compileSyntaxError(e, moduleId);
+                if (!failure) {
+                    throw e;
+                }
 
-            const depId = _requiredId(spec, moduleId);
-            return depId ? before + "require(" + JSON.stringify(depId) + ")" : match;
-        });
+                if (!testsWalked) {
+                    throw _userError(failure, undefined, [ moduleId ]);
+                }
+
+                // None of the tests needs it, so it stops none of them, as one that throws as it loads does not
+                const coverageIdx = arrIndexOf(coverageOnlyIds, moduleId);
+                if (coverageIdx !== -1) {
+                    coverageOnlyIds.splice(coverageIdx, 1);
+                }
+
+                console.warn(yellow("Left out of the coverage: ") + failure);
+                continue;
+            }
+        }
+
+        if (!_isBrowserifyBundle(source)) {
+            requires[moduleId] = _findRequires(source, moduleId);
+        }
 
         source = _rewriteModuleDebugUrls(moduleId, source, cwd, rawAssets);
         modules[moduleId] = source;
@@ -1570,10 +1629,11 @@ export function _createBrowserWorkerModuleGraph(entryFiles: string[], cwd: strin
         process.stdout.write("\r" + " ".repeat(120) + "\r");
     }
     const elapsedMs = runnerNow() - _graphStart;
-    console.log(gray("  Module graph: ") + brightCyan(_processed + " modules") + gray(" processed, ") + brightCyan(Object.keys(modules).length + " unique") + gray(" in graph ") + brightCyan("(" + elapsedMs + "ms)"));
+    _logLine(gray("  Module graph: ") + brightCyan(_processed + " modules") + gray(" processed, ") + brightCyan(Object.keys(modules).length + " unique") + gray(" in graph ") + brightCyan("(" + elapsedMs + "ms)"));
 
     return {
         modules,
+        requires,
         entryIds,
         tripwireModuleId,
         coverageOnlyIds,
@@ -1641,23 +1701,22 @@ function _isUnsupportedTripwireBrowserModule(resolvedPath: string): boolean {
 }
 
 function _resolveTripwireModulePath(cwd: string, preferSource: boolean): string {
+    // Each only when it is tripwire's own: a project may have a `src`, or a `core/src`, that is not
+    const ownFolders = arrFilter([
+        cwd,
+        path.resolve(cwd, "core"),
+        path.resolve(__dirname, ".."),
+        path.resolve(__dirname, "../.."),
+        path.resolve(__dirname, "../../../core")
+    ], (folder) => _readPackageName(folder) === "@nevware21/tripwire");
+
     if (preferSource) {
-        const packageName = _readPackageName(cwd);
-        const sourceFirstCandidates = [
-            path.resolve(cwd, "core/src/index.ts"),
-            path.resolve(__dirname, "../src/index.ts"),
-            path.resolve(__dirname, "../../src/index.ts"),
-            path.resolve(__dirname, "../../../core/src/index.ts")
-        ];
+        for (let lp = 0; lp < ownFolders.length; lp++) {
+            const source = path.resolve(ownFolders[lp], "src/index.ts");
 
-        if (packageName === "@nevware21/tripwire") {
-            sourceFirstCandidates.unshift(path.resolve(cwd, "src/index.ts"));
-        }
-
-        for (let lp = 0; lp < sourceFirstCandidates.length; lp++) {
             // eslint-disable-next-line security/detect-non-literal-fs-filename
-            if (fs.existsSync(sourceFirstCandidates[lp])) {
-                return sourceFirstCandidates[lp];
+            if (fs.existsSync(source)) {
+                return source;
             }
         }
     }
@@ -1679,15 +1738,11 @@ function _resolveTripwireModulePath(cwd: string, preferSource: boolean): string 
             // Try next candidate.
         }
     }
-    const localCandidates = [
-        path.resolve(cwd, "dist/es5/main/tripwire"),
-        path.resolve(cwd, "src/index.ts"),
-        path.resolve(cwd, "core/src/index.ts"),
-        path.resolve(__dirname, "../src/index.ts"),
-        path.resolve(__dirname, "../../src/index.ts"),
-        path.resolve(__dirname, "../../../core/dist/es5/main/tripwire"),
-        path.resolve(__dirname, "../../../core/src/index.ts")
-    ];
+    const localCandidates: string[] = [];
+    arrForEach(ownFolders, (folder) => {
+        localCandidates.push(path.resolve(folder, "dist/es5/main/tripwire"), path.resolve(folder, "src/index.ts"));
+    });
+
     let lastError = null;
     for (let lp = 0; lp < localCandidates.length; lp++) {
         try {

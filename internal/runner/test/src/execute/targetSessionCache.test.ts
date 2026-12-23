@@ -199,7 +199,7 @@ describe("execute targetSessionCache", function () {
                         modules[file] = "source of " + file;
                     });
 
-                    return { modules, entryIds: files, tripwireModuleId: "", coverageOnlyIds: [], moduleUrls: {}, rawAssets: {}, elapsedMs: 0 };
+                    return { modules, entryIds: files, tripwireModuleId: "", requires: {}, coverageOnlyIds: [], moduleUrls: {}, rawAssets: {}, elapsedMs: 0 };
                 },
                 assemble: (target) => {
                     counts.builds++;
