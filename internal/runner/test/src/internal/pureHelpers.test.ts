@@ -8,7 +8,7 @@
 
 import { assert } from "@nevware21/tripwire";
 import { _normalizePath } from "../../../src/internal/normalizePath";
-import { _containsTypeScript } from "../../../src/internal/containsTypeScript";
+import { _containsTypeScript, _isTypeScriptFile } from "../../../src/internal/containsTypeScript";
 import { DEFAULT_COVERAGE_SRC, _coverageSrcPatterns } from "../../../src/internal/coverageSrc";
 
 // The three single-purpose helpers in internal/ that are small enough to share a file. Each
@@ -37,7 +37,18 @@ describe("internal pure helpers", () => {
         });
     });
 
+    describe("_isTypeScriptFile", () => {
+        it("should take every extension TypeScript has, in any case, and no other", () => {
+            [ "a.ts", "a.tsx", "a.mts", "a.cts", "A.TEST.MTS", "types.d.ts" ].forEach((file) => assert.isTrue(_isTypeScriptFile(file), file));
+            [ "a.js", "a.jsx", "a.mjs", "a.cjs", "a.mtsx", "a.ts.map", "ts", "mts", "" ].forEach((file) => assert.isFalse(_isTypeScriptFile(file), file));
+        });
+    });
+
     describe("_containsTypeScript", () => {
+        it("should leave out what Node loads itself", () => {
+            assert.isFalse(_containsTypeScript([ "a.test.mts", "b.test.cts" ]));
+        });
+
         it("should return false for an empty list", () => {
             assert.isFalse(_containsTypeScript([]));
         });

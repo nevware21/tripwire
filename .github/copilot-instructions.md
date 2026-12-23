@@ -278,7 +278,7 @@ expect(() => { doSomething(); }).to.not.throw();
 ## Dependencies
 
 ### Runtime Dependencies
-- `@nevware21/ts-utils` - Core utility functions (>= 0.21.1 < 2.x)
+- `@nevware21/ts-utils` - Core utility functions (>= 0.21.2 < 2.x)
 - `@nevware21/ts-async` - Async utilities (>= 0.7.0 < 2.x)
 - `tslib` - TypeScript runtime helpers
 

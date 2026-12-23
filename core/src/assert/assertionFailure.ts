@@ -51,6 +51,12 @@ export interface AssertionFailure<T> extends AssertionError<T> {
  */
 export interface AssertionFailureConstructor<T> extends AssertionErrorConstructor<T> {
     /**
+     * What an `instanceof` narrows an error to.
+     * @since 0.2.0
+     */
+    readonly prototype: AssertionFailure<any>;
+
+    /**
      * Creates a new `AssertionFailure` with the given message and properties.
      * @hideconstructor
      * @param message - The message for the error.

@@ -136,15 +136,21 @@ describe("codecov provider", () => {
                 entryIds: [ "/proj/test/a.test.js" ],
                 tripwireModuleId: "/proj/node_modules/@nevware21/tripwire/tripwire.js",
                 coverageOnlyIds: [ "/proj/src/only.js" ],
+                requires: {
+                    "/proj/test/a.test.js": { "../src/b": "/proj/src/b.js", "../src/throws": "/proj/src/throws.js" },
+                    "/proj/src/b.js": { "./c": "/proj/src/c.js", "./missing": "/proj/src/missing.js" },
+                    "/proj/src/c.js": { "./b": "/proj/src/b.js" },
+                    "/proj/node_modules/@nevware21/tripwire/tripwire.js": { dep: "/proj/node_modules/dep/index.js" }
+                },
                 modules: {
-                    "/proj/test/a.test.js": "require('/proj/src/b.js'); require(\"/proj/src/throws.js\");",
-                    "/proj/src/b.js": "require( '/proj/src/c.js' ); require('/proj/src/missing.js');\n" + sourceMapComment,
-                    "/proj/src/c.js": "module.exports = 1; require('/proj/src/b.js');",
+                    "/proj/test/a.test.js": "require('../src/b'); require(\"../src/throws\"); 'and not require(\"/proj/src/unused.js\")';",
+                    "/proj/src/b.js": "require( './c' ); require('./missing');\n" + sourceMapComment,
+                    "/proj/src/c.js": "module.exports = 1; require('./b');",
                     "/proj/src/only.js": "module.exports = 'only';",
                     "/proj/src/unused.js": "module.exports = 'never required';",
                     "/proj/src/throws.js": "module.exports = 'breaks the instrumenter';",
                     "/proj/test/helper.test.js": "module.exports = 'a test file';",
-                    "/proj/node_modules/@nevware21/tripwire/tripwire.js": "require('/proj/node_modules/dep/index.js');",
+                    "/proj/node_modules/@nevware21/tripwire/tripwire.js": "require('dep');",
                     "/proj/node_modules/dep/index.js": "module.exports = 'dependency';"
                 }
             };

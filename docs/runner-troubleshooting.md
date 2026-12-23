@@ -85,8 +85,10 @@ The global *names* are opt-in; ignore the compiler's suggestion to install `@typ
    form to use when the file is run by something other than the `tripwire` CLI:
 
    ```ts
-   import "@nevware21/tripwire/globals";
+   import "@nevware21/tripwire/globals.js";
    ```
+
+   Keep the `.js`: Node loads an ES module only by its file's full name.
 
 4. **The `@nevware21/tripwire-globals` package**, if you would rather express the opt-in as a
    dependency. It re-publishes the same entry and is versioned in lockstep with tripwire:
@@ -303,7 +305,7 @@ ReferenceError: describe is not defined
 
 | Situation | Fix |
 |---|---|
-| The file was run directly (`node some.test.js`, or by another runner) | The runner installs the globals, so they only exist inside a `tripwire` run. Either run it with the CLI, or `import { describe, it } from "@nevware21/tripwire"` in the file. A side-effect `import "@nevware21/tripwire/globals"` installs the bare names instead, if the file must keep using them |
+| The file was run directly (`node some.test.js`, or by another runner) | The runner installs the globals, so they only exist inside a `tripwire` run. Either run it with the CLI, or `import { describe, it } from "@nevware21/tripwire"` in the file. A side-effect `import "@nevware21/tripwire/globals.js"` installs the bare names instead, if the file must keep using them |
 | The name is `context`, `specify`, `xcontext` or `xspecify` | These Mocha aliases do not exist in tripwire. Rename to `describe`, `it`, `xdescribe`, `xit` |
 | The call is in a `--file`/`--require` preload | Preloads run **before** the globals are installed and before the root suite exists -- they cannot define suites or hooks. Move the code into a test file matched by the run's glob (a top-level hook there applies to the whole run) |
 
@@ -599,7 +601,7 @@ Karma/Mocha harness that also loads tripwire's runner.
 **Cause** -- `describe`, `it`, the hooks, `assert` and `expect` are single global names.
 Whichever framework installs them last owns them for the rest of the process; tripwire's runner
 assigns them when the run starts and does not restore the previous values afterward. A
-side-effect `import "@nevware21/tripwire/globals"` (or of `@nevware21/tripwire-globals`) assigns
+side-effect `import "@nevware21/tripwire/globals.js"` (or of `@nevware21/tripwire-globals`) assigns
 them the same way, at the moment the module is first loaded.
 
 **Fix** -- run one framework per process. Give each its own npm script rather than nesting them,

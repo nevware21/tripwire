@@ -248,7 +248,7 @@ Every value-taking long flag also accepts the `--flag=value` spelling (`--timeou
 `--` ends option parsing: everything after it is taken as a file glob, even when it starts with
 `-`. Running `tripwire` with `help` (or `-h`/`--help`) as any argument before a `--` prints the help
 text and exits 0. With no arguments at all it runs the test files the config file's `spec` names, as
-`mocha` runs its `.mocharc`'s, and prints the help text when there is none.
+`mocha` runs its `.mocharc`'s. When there is none it prints the help text and exits 1, as no test ran.
 
 A pattern that matches no file fails the run when no other does either. When others do, the run goes
 on, and warns of it:
@@ -331,10 +331,23 @@ how it is chained to others (`outDir`, `rootDir`, `declaration`, `composite`, `i
 unless the project turns them off.
 
 A failure's stack names the lines of the test file as it was written, on every target. The exception is
-a file `nyc` counts the coverage of, whose lines are those of the instrumented code. A syntax error is
-reported as Node reports one, with its line in the file as it was written, on every target: in a
-puppeteer run of the browser or the worker, the CLI finds it in the modules the page was served, as the
-page can say only that a module it needed is not there.
+a file `nyc` counts the coverage of, whose lines are those of the instrumented code.
+
+A file with a syntax error fails the run on every target, with or without `--type-check`, and is
+reported as Node reports one, with its line in the file as it was written:
+
+```
+Failed to load '/home/me/project/test/cart.test.ts'
+/home/me/project/test/cart.test.ts:7:1
+
+^
+
+SyntaxError: '}' expected. (TS1005)
+    The parser expected to find a '}' to match the '{' token here: /home/me/project/test/cart.test.ts:2:24
+```
+
+Under `--coverage`, a source file that none of the tests loads is left out of the coverage instead, with
+a warning.
 
 #### Compile caching
 
@@ -492,7 +505,7 @@ The same reconciliation catches a project that resolves to **no** files at all -
 printed only when files were actually checked.
 
 Warning (not failing) is the default because the mismatch is sometimes deliberate -- a shared
-helper compiled by a different project. Only `.ts`/`.tsx` files are counted; a `.js` test is not
+helper compiled by a different project. Only TypeScript files are counted (`.ts`, `.tsx`, `.mts` and `.cts`); a `.js` test is not
 something `--type-check` ever claimed to cover.
 
 > Both the scope reconciliation above and the type errors themselves apply to the `node`,
@@ -520,8 +533,8 @@ The CLI always uses the built-in provider: there is no flag or config field to c
 | `<glob...>` (positional) | One or more file globs to match test files. At least one is required, from the command line or a config file's `spec` list. Added to any config-file `spec` patterns. |
 | `--spec <glob>` | Adds an additional glob pattern (Mocha-style, equivalent to a positional arg). |
 | `--ignore <glob>` | Exclude files matching glob. Repeatable; added to the config file's `ignore` list. |
-| `--grep <pattern>`, `-g` | Only run tests whose title matches the regex (case-insensitive). Repeatable; added to the config file's `grep` list. |
-| `--fgrep <text>`, `-f` | Same as `--grep`, but the text is matched literally (escaped) rather than as a regex. No config field of its own -- it is added to the same `grep` list. |
+| `--grep <pattern>`, `-g` | Only run tests whose title matches the regex, which minds the case, as Mocha's does. Give flags as `/pattern/flags`: `--grep "/login/i"` ignores the case. Repeatable; added to the config file's `grep` list. |
+| `--fgrep <text>`, `-f` | Same as `--grep`, but the text is matched literally (escaped), with its case, rather than as a regex. No config field of its own -- it is added to the same `grep` list. |
 | `--invert` | Invert the grep/fgrep match. |
 | `--file <path>` | Preload a setup file before tests run. Repeatable; added to the config file's `require` list. For `browser`/`worker` the value must be a file path (`./setup.ts`). |
 | `--require <module>`, `-r` | Preload a module before tests run. Repeatable; added to the config file's `require` list. On the `node` target the value is resolved as a module name first (`jsdom-global/register`), then as a path relative to the cwd. **`browser`/`worker` accept file paths only** -- a bare module name fails with `Browser/worker preload currently supports file paths only`. |
@@ -534,10 +547,13 @@ error and exits non-zero on, rather than passing silently:
 ```
 $ tripwire --grep "zzz-no-such-test" "./test/**/*.test.ts"
 Run summary: total=0 passed=0 failed=0 skipped=0 pending=0 duration=3ms
-No tests matched --grep zzz-no-such-test. Check the pattern, or drop it to run the full suite.
+No tests matched --grep zzz-no-such-test. Check the pattern, and its case, or drop it to run the full suite.
 ```
 
 A typo'd pattern in CI fails the build instead of reporting a green run of nothing.
+
+Git Bash on Windows turns an argument that starts with `/` into a Windows path, and so breaks
+`--grep "/login/i"`: put `MSYS_NO_PATHCONV=1` ahead of the command, or write `--grep "[Ll]ogin"`.
 
 The title a pattern is matched against is the test's full title: its suites' titles and its own,
 joined by spaces, from the outermost `describe` in (`math addition adds two numbers`). It is the
@@ -575,8 +591,8 @@ Only exact directory names count, so a `build-es5/` or `dist-esm/` is never skip
 
 | Flag | Description |
 |---|---|
-| `--slow <ms>`, `-s` | Duration threshold above which a passing test is flagged "slow" in reporter output. A suite or test that sets its own with `this.slow()` keeps it. |
-| `--timeout <ms>`, `-t` | Per-test/hook timeout. `0` disables it. A suite, test or hook that sets its own with `this.timeout()` keeps it. |
+| `--slow <ms>`, `-s` | Duration threshold above which a passing test is flagged "slow" in reporter output. A suite or test that sets its own with `this.slow()` keeps it. In a hook it is for that hook alone, as `this.timeout()` is. |
+| `--timeout <ms>`, `-t` | Per-test/hook timeout. `0` disables it. A suite, test or hook that sets its own with `this.timeout()` keeps it. As in Mocha, one set in a hook or a test is for that hook or test alone, so a `beforeEach` does not set its test's: set it in the `describe` callback for all of the suite's. |
 | `--retries <count>` | Retry count for failing tests. A suite or test that sets its own with `this.retries()` keeps it. |
 | `--bail`, `-b` | Stop the run after the first test failure. |
 | `--fail-on-hook` / `--no-fail-on-hook` | Whether a lifecycle hook (`before`/`beforeEach`/`afterEach`/`after`) that fails or times out fails the run, even if every test itself passed: each failing hook is reported and the process exits non-zero. Default: on. With `--no-fail-on-hook` a failing hook is only summarized as a warning line. See [Hook failures](#hook-failures). |
@@ -631,6 +647,18 @@ Run failed: 1 error that nothing caught, thrown while no test was running.
 
 A test that expects such an error replaces the page's `window.onerror` (or Node's
 `process.on("uncaughtException")` listeners), as it would in Mocha, and puts it back.
+
+#### A process that ends too soon
+
+On the `node` target, a run that does not reach its end fails, where Mocha exits with whatever code Node
+has at the time, often 0:
+
+- **A `process.exit()` in a test, or in the code it tests**, exits with the code it was given, or with 1
+  in place of 0, and the CLI names what was running: `Run failed: the process ended before the run did,
+  during cart > checks out. Something may have called process.exit().`
+- **A test or a hook with no time limit** (`this.timeout(0)`) that waits for what can never happen is
+  failed with `Never finished` once Node has nothing left to wait for, and the run goes on. That takes
+  `--no-server`: the server, which is on by default, keeps the process alive, and so the test waiting.
 
 ### Coverage (browser/worker)
 
@@ -842,7 +870,7 @@ All fields are optional; every default matches the CLI defaults documented above
 | `slow` | `number` | Slow-test threshold (ms). |
 | `timeout` | `number` | Default per-test/hook timeout (ms). `0` disables it. |
 | `retries` | `number` | Default retry count. |
-| `grep` | `string[]` | Patterns compiled to `RegExp` with the `i` flag. CLI `--grep` patterns are appended after these. |
+| `grep` | `string[]` | Regex patterns, which mind the case unless given as `"/pattern/i"`. CLI `--grep` patterns are appended after these. |
 | `invert` | `boolean` | Invert grep/fgrep matching. |
 | `ignore` | `string[]` | Glob patterns to exclude. CLI `--ignore` patterns are appended. |
 | `bail` | `boolean` | Abort on first failure. |
@@ -981,9 +1009,10 @@ For the `node` target, coverage is handled entirely by wrapping the run with `ny
 counts nothing there, and says so unless `nyc` runs it. `--erased-coverage-mode` only takes effect for
 that target via the separate `tripwire coverage-report` command (see [Commands](#commands) above),
 since the main `nyc`-wrapped run reports before tripwire gets a chance to adjust it. `nyc` counts
-TypeScript files with `"extension": [".ts"]` in its settings, as `@istanbuljs/nyc-config-typescript`
-has, and needs no `"require"` of a loader such as `ts-node/register`: tripwire compiles them, with the
-source maps `nyc` follows.
+TypeScript files unless its settings have an `"extension"` list without `".ts"` in it, and needs no
+`"require"` of a loader such as `ts-node/register`: tripwire compiles them, with the source maps `nyc`
+follows. With `"all": true`, which adds the files no test loads, `nyc` reads those itself: give it
+`"extends": "@istanbuljs/nyc-config-typescript"`, or it leaves out the TypeScript ones, with no message.
 
 ### `--coverage-dir`: where the coverage goes
 

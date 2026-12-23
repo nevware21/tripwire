@@ -23,7 +23,7 @@ const _CACHE_DIR_NAME = "tripwire";
  * describe -- an emit-shape change in this file, say. Old entries are then simply never looked up
  * again rather than having to be found and deleted.
  */
-const _CACHE_VERSION = "v1";
+const _CACHE_VERSION = "v2";
 
 let _cacheDirs: { [cwd: string]: string | null } = {};
 

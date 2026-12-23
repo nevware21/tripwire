@@ -49,6 +49,13 @@ describe("typeCheckScope", () => {
             assert.equal(scope.checked, 0);
         });
 
+        it("should count .mts and .cts as TypeScript, though Node loads those itself", () => {
+            const files = [_abs("test", "a.test.mts"), _abs("test", "b.test.cts")];
+
+            assert.deepEqual(_findUncheckedFiles(files, []).unchecked, files);
+            assert.equal(_findUncheckedFiles(files, files).checked, 2);
+        });
+
         it("should count .tsx as TypeScript", () => {
             const outside = _abs("test", "widget.test.tsx");
             const scope = _findUncheckedFiles([outside], []);

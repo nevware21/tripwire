@@ -221,7 +221,7 @@ Renamed or replaced:
 | Mocha | Tripwire | Notes |
 |---|---|---|
 | `--recursive` | *(none)* | Use a recursive glob instead: `"test/**/*.test.js"` |
-| `--extension <ext>` | *(none)* | Put the extension in the glob: `"test/**/*.{js,ts}"` |
+| `--extension <ext>` | *(none)* | Put the extension in the glob, with one for each: `"test/**/*.js" "test/**/*.ts"`. A list in braces, as in `*.{js,ts}`, is not expanded |
 | `--config <path>` / `--package <path>` | *(none)* | Config is discovered as `.tripwirerc` -- see section 5 |
 | `--ui bdd\|tdd` | *(none needed)* | Both interfaces are always available |
 | `--list-reporters` | `--help` | The help output lists every built-in reporter name |
@@ -287,8 +287,10 @@ stay as they are:
 + "test:node": "nyc tripwire -p test/tsconfig.json \"test/**/*.test.ts\"",
 ```
 
-- `nyc` still needs `"extension": [".ts"]` to count TypeScript files, as
-  `@istanbuljs/nyc-config-typescript` has. It no longer needs `"require": ["ts-node/register"]`.
+- `nyc` counts `.ts` files, unless its settings have an `"extension"` list without `".ts"` in it. It no
+  longer needs `"require": ["ts-node/register"]`.
+- With `"all": true`, keep `"extends": "@istanbuljs/nyc-config-typescript"`, or add it. `nyc` reads the
+  files no test loads itself, and without it leaves out those written in TypeScript, with no message.
 - `--coverage` is for the `browser` and `worker` targets. On `node` it counts nothing, and says so.
 - A browser or worker run writes `coverage/<target>/coverage-final.json` in terms of the source files,
   so `nyc merge`, or `merge-coverage` from `@nevware21/coverage-tools`, can add it to what `nyc` wrote
@@ -346,8 +348,8 @@ except `browserTheme`, which levels and `--browser-theme` merge part by part. Se
 Field notes:
 
 - `reporter` is accepted, but `reporters` (an array) is the documented name.
-- Mocha's `.mocharc` `fgrep` has no field of its own: `grep` (an array of regex strings, compiled
-  case-insensitive) is the only pattern field, so escape a literal string yourself when moving an
+- Mocha's `.mocharc` `fgrep` has no field of its own: `grep` (an array of regex strings, each a
+  pattern or `/pattern/flags`) is the only pattern field, so escape a literal string yourself when moving an
   `fgrep` value into it. Every other setting has a config field; see the
   [full field reference](../test-runner.md#full-field-reference).
 
@@ -402,7 +404,7 @@ Each of these fails the run with `Unsupported option` if left on the command lin
    [`--no-fail-on-hook`](../test-runner.md#hook-failures) has a broken hook warned of instead.
 2. **Globals are installed by the runner**, not by importing the package. Files loaded outside a
    `tripwire` run (a plain `node file.js`) see no `describe`; import from `@nevware21/tripwire`
-   for that case, or `import "@nevware21/tripwire/globals"` to install the bare names. In
+   for that case, or `import "@nevware21/tripwire/globals.js"` to install the bare names. In
    TypeScript the bare names also need the
    [globals opt-in](#typescript-the-global-describeit-names) to type-check.
    On the `node` target, `--file`/`--require` preloads run *before* the globals are installed, so
@@ -542,7 +544,7 @@ For automated migrations. Every entry is derived from the tables above.
       "optInForms": [
         "compilerOptions.types += \"@nevware21/tripwire/globals\"",
         "/// <reference types=\"@nevware21/tripwire/globals\" />",
-        "import \"@nevware21/tripwire/globals\" (also installs the names at runtime)",
+        "import \"@nevware21/tripwire/globals.js\" (also installs the names at runtime; an ES module needs the .js)",
         "depend on @nevware21/tripwire-globals and use any of the three forms with that name"
       ],
       "alternative": "import { describe, it, assert, expect } from \"@nevware21/tripwire\" -- never clashes",

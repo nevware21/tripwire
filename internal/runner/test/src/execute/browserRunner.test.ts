@@ -93,16 +93,19 @@ describe("execute browserRunner", function () {
         const vendor = write("node_modules/vendor/index.js", "module.exports = \"vendor\";\n");
         const modules: Record<string, string> = {};
         const moduleUrls: Record<string, string> = {};
+        const requires: Record<string, Record<string, string>> = {};
 
-        modules[entry] = "const helper = require(" + JSON.stringify(helper) + ");\nexports.a = helper;\n";
+        modules[entry] = "const helper = require(\"../src/helper\");\nexports.a = helper;\n";
         modules[helper] = "module.exports = 1;\n" + inlineMap({ version: 3, sources: [ "helper.ts" ], sourcesContent: [ "export = 1;" ], names: [], mappings: "AAAA" });
         moduleUrls[entry] = "/test/a.test.js";
         moduleUrls[helper] = "/src/helper.js";
+        requires[entry] = { "../src/helper": helper };
 
         return {
             modules: modules,
             entryIds: [ entry ],
             tripwireModuleId: "/__tripwire__/tripwire.js",
+            requires: requires,
             coverageOnlyIds: [],
             moduleUrls: moduleUrls,
             rawAssets: { "/node_modules/vendor/index.js": vendor },
@@ -355,7 +358,8 @@ describe("execute browserRunner", function () {
 
                 assert.equal(bundle.headers["content-type"], "application/javascript; charset=utf-8");
                 assert.includes(bundle.body, "__tripwireDefine__(\"/test/a.test.js\"");
-                assert.includes(bundle.body, "require(\"/src/helper.js\")");
+                assert.includes(bundle.body, "require(\"../src/helper\")", "as it was compiled");
+                assert.includes(bundle.body, "\n}, {\"../src/helper\":\"/src/helper.js\"});\n", "with what that is");
                 assert.equal(map.headers["content-type"], "application/json; charset=utf-8");
                 assert.deepEqual(JSON.parse(map.body).sources, [ "/src/helper.ts" ]);
 
@@ -761,6 +765,8 @@ describe("execute browserRunner", function () {
             write("test/a.worker.test.js", "exports.a = 1;\n");
             write("test/b.worker.test.js", "exports.b = 2;\n");
             write("other/c.worker.test.js", "exports.c = 3;\n");
+            write("node_modules/@nevware21/tripwire/package.json", JSON.stringify({ name: "@nevware21/tripwire", version: "1.0.0", main: "main.js" }));
+            write("node_modules/@nevware21/tripwire/main.js", "exports.it = function () {};\n");
 
             const session = await startIn([ "--target", "worker", "./test/*.worker.test.js" ], "worker");
             try {

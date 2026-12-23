@@ -8,6 +8,7 @@
 
 import { GenMapping, addMapping, setSourceContent, toEncodedMap } from "@jridgewell/gen-mapping";
 import { TraceMap, eachMapping, sourceContentFor } from "@jridgewell/trace-mapping";
+import { arrForEach, objKeys } from "@nevware21/ts-utils";
 import { _findInlineMap, _withoutMapComment } from "./inlineMap";
 import { IServedModule } from "./stackPositions";
 
@@ -76,44 +77,42 @@ function _extractAndShiftInlineSourceMap(source: string): { jsWithoutInlineMap: 
  * -- coverage instrumentation's reachability walk, its external-map-file lookups, and nyc's
  * report generation all depend on that. But that absolute path (machine-specific, and on
  * Windows carrying an inconsistently-cased drive letter -- see execute.ts's `_toModuleAssetUrl`
- * docs) has no business appearing in anything actually sent to the browser: it would show up
- * verbatim as the literal first argument of every `__tripwireDefine__(...)` call and inside
- * every rewritten `require(...)` call in the served text. Rewrites each `require("<moduleId>")`
- * call to `require("<url>")` using the same `moduleId -> url` mapping the module itself is
- * registered under, so the served text -- and the require-graph's own keys, from the client's
- * point of view -- only ever contain clean, project/node_modules-relative URLs.
+ * docs) has no business appearing in anything actually sent to the browser. So this gives the text of
+ * the last argument of a module's `__tripwireDefine__(...)` call, what each module it requires is
+ * by the name it has it by, with the URL that one is registered under: `, {"./b":"/src/b.js"}`, or
+ * nothing for a module that requires none that is served. The module's own text is served as it is.
  */
-function _rewriteRequireIds(source: string, moduleUrls: Record<string, string>): string {
-    return source.replace(/require\(("(?:[^"\\]|\\.)*")\)/g, (all, jsonId) => {
-        try {
-            const id = JSON.parse(jsonId);
-            const url = moduleUrls[id];
-            return url ? "require(" + JSON.stringify(url) + ")" : all;
-        } catch (e) {
-            return all;
+function _requiresArg(requires: Record<string, string> | undefined, moduleUrls: Record<string, string>): string {
+    const urls: Record<string, string> = {};
+    arrForEach(objKeys(requires || {}), (spec) => {
+        const url = moduleUrls[requires[spec]];
+        if (url) {
+            urls[spec] = url;
         }
     });
+
+    return objKeys(urls).length ? ", " + JSON.stringify(urls) : "";
 }
 
 /**
  * Wraps every module's (possibly coverage-instrumented) source text in a self-registering
- * `__tripwireDefine__(id, factory)` call and stores the result keyed by the URL it will be
- * served at. Both the registration id and every `require(...)` call inside the wrapped text
- * use the module's clean, URL-mirroring id (see `_rewriteRequireIds`) -- the require-graph
- * the client actually sees never contains a raw absolute filesystem path.
+ * `__tripwireDefine__(id, factory, requires)` call and stores the result keyed by the URL it will
+ * be served at. Both the registration id and those of the modules it requires are clean,
+ * URL-mirroring ones (see `_requiresArg`) -- the require-graph the client actually sees never
+ * contains a raw absolute filesystem path.
  *
  * This is the single place the eval-free loading model's factory wrapper is introduced --
- * everything upstream (transpile, require-id rewriting, coverage instrumentation) stays
- * byte-compatible with the pre-refactor pipeline and is unaware that wrapping happens at
- * all. Must run strictly *after* coverage instrumentation, never before: istanbul's
- * reachability walk depends on the original absolute-path-keyed `require(...)` calls.
+ * everything upstream (transpile, coverage instrumentation) is unaware that wrapping happens at
+ * all. Must run strictly *after* coverage instrumentation, never before.
  *
  * @param served - Added to: where each module is in what is served.
+ * @param requires - What each module it requires is, for each module, by the name it has it by.
  */
 export function _buildModuleAssetRegistry(
     instrumentedModules: Record<string, string>,
     moduleUrls: Record<string, string>,
-    served?: IServedModule[]
+    served?: IServedModule[],
+    requires?: Record<string, Record<string, string>>
 ): Record<string, string> {
     const registry: Record<string, string> = {};
 
@@ -125,8 +124,7 @@ export function _buildModuleAssetRegistry(
             continue;
         }
 
-        const rewritten = _rewriteRequireIds(instrumentedModules[moduleId], moduleUrls);
-        const { jsWithoutInlineMap, map } = _extractAndShiftInlineSourceMap(rewritten);
+        const { jsWithoutInlineMap, map } = _extractAndShiftInlineSourceMap(instrumentedModules[moduleId]);
 
         let body = jsWithoutInlineMap;
         if (map) {
@@ -154,7 +152,7 @@ export function _buildModuleAssetRegistry(
 
         registry[url] = "__tripwireDefine__(" + JSON.stringify(url) + ", function(" + _MODULE_PARAMS + ") {\n"
             + body
-            + "\n});\n";
+            + "\n}" + _requiresArg(requires && requires[moduleId], moduleUrls) + ");\n";
     }
 
     return registry;
@@ -162,7 +160,7 @@ export function _buildModuleAssetRegistry(
 
 /**
  * Alternate to `_buildModuleAssetRegistry`: wraps and self-registers every module exactly
- * the same way (same `__tripwireDefine__(id, factory)` call, same rewritten require ids), but
+ * the same way (same `__tripwireDefine__(id, factory, requires)` call), but
  * concatenates them all into a single string instead of a per-module URL registry -- so the
  * whole graph can be served as one network resource (one `<script src>` / `importScripts()`
  * call) rather than one per module. Selected via `--bundle`/`ITripwireConfig.bundle`; see its
@@ -188,12 +186,14 @@ export function _buildModuleAssetRegistry(
  * execute.ts), so a plain speed-only bundle run pays nothing extra for this.
  *
  * @param served - Added to: where each module is in what is served.
+ * @param requires - What each module it requires is, for each module, by the name it has it by.
  */
 export function _buildBundledModuleAsset(
     instrumentedModules: Record<string, string>,
     moduleUrls: Record<string, string>,
     bundleUrl: string,
-    served?: IServedModule[]
+    served?: IServedModule[],
+    requires?: Record<string, Record<string, string>>
 ): { code: string, map: string | null } {
     const genMap = new GenMapping({ file: bundleUrl.slice(bundleUrl.lastIndexOf("/") + 1) });
     let bundleText = "";
@@ -208,11 +208,11 @@ export function _buildBundledModuleAsset(
             continue;
         }
 
-        const rewritten = _rewriteRequireIds(instrumentedModules[moduleId], moduleUrls);
-        const inline = _findInlineMap(rewritten);
+        const source = instrumentedModules[moduleId];
+        const inline = _findInlineMap(source);
 
         // Not even a package's own reference to the map beside it: each module's map is in the bundle's
-        const body = _withoutMapComment(rewritten);
+        const body = _withoutMapComment(source);
 
         const prologue = "__tripwireDefine__(" + JSON.stringify(url) + ", function(" + _MODULE_PARAMS + ") {\n";
         bundleText += prologue;
@@ -222,7 +222,7 @@ export function _buildBundledModuleAsset(
         bundleText += body;
         nextGeneratedLine += _countNewlines(body);
 
-        const epilogue = (body.length && body.charCodeAt(body.length - 1) === 10 ? "" : "\n") + "});\n";
+        const epilogue = (body.length && body.charCodeAt(body.length - 1) === 10 ? "" : "\n") + "}" + _requiresArg(requires && requires[moduleId], moduleUrls) + ");\n";
         bundleText += epilogue;
         nextGeneratedLine += _countNewlines(epilogue);
 

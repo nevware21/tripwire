@@ -52,6 +52,18 @@ function _validateReporter(value: string, where: string): string {
 /** How long a page may be silent before the run gives up on it: as long as Karma's browserNoActivityTimeout. */
 const _DEFAULT_NO_ACTIVITY_TIMEOUT = 30000;
 
+/**
+ * The RegExp of a `--grep` pattern, as Mocha makes it: one that minds the case, or, written as
+ * `/pattern/flags`, one with those flags.
+ */
+function _createGrep(pattern: string): RegExp {
+    const parts = /^\/(.*)\/([gimy]{0,4})$/.exec(pattern);
+
+    // Neither g nor y: each has a RegExp go on from its last match, and so miss every other title
+    // eslint-disable-next-line security/detect-non-literal-regexp
+    return parts ? new RegExp(parts[1], parts[2].replace(/[gy]/g, "")) : new RegExp(pattern);
+}
+
 /** A list setting of a config file, which may be given as a single value, without its unset entries. */
 function _asList(value: any): string[] {
     const result: string[] = [];
@@ -89,11 +101,12 @@ export function _parseArgs(args: string[], config?: ITripwireConfig) {
     // Load file-based config from cwd → root → home.  CLI flags override all.
     const fileConfig = config || loadConfig(process.cwd());
 
-    // No arguments at all run the test files the config file names, as `mocha` runs its .mocharc's, and
-    // ask for help only when it names none
+    // No arguments at all run the test files the config file names, as `mocha` runs its .mocharc's. When it
+    // names none, the help says how to: but no test ran, and nobody asked for the help
     if (!args.length && !(fileConfig.spec && fileConfig.spec.length)) {
         return {
-            help: true
+            help: true,
+            noTests: true
         };
     }
 
@@ -259,8 +272,7 @@ export function _parseArgs(args: string[], config?: ITripwireConfig) {
     const fileGrep = fileConfig.grep || [];
     for (let fg = 0; fg < fileGrep.length; fg++) {
         try {
-            // eslint-disable-next-line security/detect-non-literal-regexp
-            grep.push(new RegExp(fileGrep[fg], "i"));
+            grep.push(_createGrep(fileGrep[fg]));
         } catch (e) {
             // ignore invalid patterns from config file
         }
@@ -406,8 +418,7 @@ export function _parseArgs(args: string[], config?: ITripwireConfig) {
             }
 
             try {
-                // eslint-disable-next-line security/detect-non-literal-regexp
-                grep.push(new RegExp(consumed.value || "", "i"));
+                grep.push(_createGrep(consumed.value || ""));
             } catch (e) {
                 return {
                     error: "Invalid value for --grep: " + consumed.value
@@ -428,7 +439,7 @@ export function _parseArgs(args: string[], config?: ITripwireConfig) {
 
             const text = consumed.value || "";
             // eslint-disable-next-line security/detect-non-literal-regexp
-            grep.push(new RegExp(_escapeRegex(text), "i"));
+            grep.push(new RegExp(_escapeRegex(text)));
             lp = consumed.nextIndex;
             continue;
         }

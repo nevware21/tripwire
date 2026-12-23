@@ -100,7 +100,7 @@ describe("execute stack positions", function () {
 
             // The syntax error is on line 5, which is a line further on once it is compiled
             broken = path.join(dir, "broken.ts");
-            fs.writeFileSync(broken, "export const size: number = 1;\n\nexport function never() {\n    return size;\n    const = 5;\n}\n", "utf8");
+            fs.writeFileSync(broken, "export const size: number = 1;\n\nexport function never() {\n    return size;\n    let once = 1; let once = 2;\n}\n", "utf8");
 
             // The hook the runner loads these tests with is put back
             const savedTs = extensions[".ts"];
@@ -199,7 +199,7 @@ describe("execute stack positions", function () {
             const lines = error.stack.split("\n");
             assert.match(lines[0], /:5:\d+$/, error.stack);
             assert.equal(lines[0].substring(0, lines[0].lastIndexOf(":5:")), broken);
-            assert.equal(lines[1], "    const = 5;");
+            assert.equal(lines[1], "    let once = 1; let once = 2;");
             assert.match(lines[2], /^ +\^$/);
             assert.includes(error.stack, "\n\nSyntaxError: ");
 
@@ -436,8 +436,8 @@ describe("execute stack positions", function () {
     });
 
     describe("_isSameCode", () => {
-        it("compares two texts but for the names of the modules they require", () => {
-            assert.isTrue(_isSameCode("var a = require(\"./a\");\nrun(a);\n", "var a = require( '/proj/test/a.js' );\nrun(a);"));
+        it("compares two texts but for the blank lines they end with", () => {
+            assert.isTrue(_isSameCode("var a = require(\"./a\");\nrun(a);\n", "var a = require(\"./a\");\nrun(a);"));
             assert.isFalse(_isSameCode("var a = require(\"./a\");\nrun(a);", "var a = require(\"./a\");\nrun(b);"));
         });
     });
