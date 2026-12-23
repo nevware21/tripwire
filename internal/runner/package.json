@@ -24,7 +24,7 @@
         "@jridgewell/trace-mapping": "^0.3.31"
     },
     "peerDependencies": {
-        "puppeteer": ">= 20.0.0",
+        "puppeteer": "^26.0.0",
         "puppeteer-core": ">= 20.0.0"
     },
     "peerDependenciesMeta": {
@@ -49,3 +49,4 @@
         "typescript": "~5.2.2"
     }
 }
+
