@@ -19,6 +19,7 @@ import { _getCompileProvider } from "./compile";
 import { _findInlineMap } from "./inlineMap";
 import { _buildBundledModuleAsset, _buildModuleAssetRegistry } from "./moduleAssets";
 import { _isSameCode, createServedMapper, IServedModule } from "./stackPositions";
+import { _logLine } from "./runLog";
 import { _createRunPayload } from "./runPayload";
 import { _servedSyntaxError } from "./syntaxErrors";
 import { _loadRunnerWorkerScript } from "./worker";
@@ -59,6 +60,7 @@ function _instrumentGraphModules(graph: IBrowserWorkerModuleGraph, cwd: string, 
 
     return _instrumentPayloadForCoverage({
         modules: graph.modules,
+        requires: graph.requires,
         entryIds: graph.entryIds,
         tripwireModuleId: graph.tripwireModuleId,
         coverageOnlyIds: graph.coverageOnlyIds
@@ -181,7 +183,7 @@ export async function _startBrowserRunnerSession(graphBuilders: IGraphBuilders, 
 
         const moduleAssets: Record<string, string> = useBundle
             ? (() => {
-                const bundle = _buildBundledModuleAsset(instrumentedModules, graph.moduleUrls, bundleUrl, served);
+                const bundle = _buildBundledModuleAsset(instrumentedModules, graph.moduleUrls, bundleUrl, served, graph.requires);
                 const assets: Record<string, string> = {};
                 assets[bundleUrl] = bundle.code;
                 if (bundle.map) {
@@ -189,7 +191,7 @@ export async function _startBrowserRunnerSession(graphBuilders: IGraphBuilders, 
                 }
                 return assets;
             })()
-            : _buildModuleAssetRegistry(instrumentedModules, graph.moduleUrls, served);
+            : _buildModuleAssetRegistry(instrumentedModules, graph.moduleUrls, served, graph.requires);
 
         const payload = _createRunPayload(graph, parsed);
         // The worker target has no host document to embed <script> tags into, so it needs an
@@ -408,6 +410,10 @@ export async function _startBrowserRunnerSession(graphBuilders: IGraphBuilders, 
             ];
         },
         logMsg: (msg) => {
+            _logLine(mapText(msg));
+        },
+        // What the tests, and the run's reporter, print
+        logPage: (msg) => {
             console.log(mapText(msg));
         },
         verbose: !!parsed.verbose,

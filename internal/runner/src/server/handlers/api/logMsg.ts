@@ -57,7 +57,7 @@ export function logApiHandler(request: IServerRequest): IPromise<void> | void {
             arrForEach(entries, (entry) => {
                 const message = entry && entry.message !== undefined ? asString(entry.message) : "";
 
-                request.context.logMsg(message);
+                (request.context.logPage || request.context.logMsg)(message);
             });
 
             res.statusCode = 204;

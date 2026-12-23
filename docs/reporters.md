@@ -74,9 +74,10 @@ cargo's status verbs and its `FAILED`/`ok` verdict.
 and `markdown` are meant to be parsed or committed, so an escape sequence in them would be a bug.
 `min` adds no colour of its own; what you see comes from the shared summary and failure helpers.
 
-Colour comes from [`@nevware21/chromacon`](https://github.com/nevware21/chromacon), which disables
-itself when the output is not a terminal — so a piped or redirected run, and every CI log, is clean
-text with no escape sequences.
+Colour comes from [`@nevware21/chromacon`](https://github.com/nevware21/chromacon), which goes by the
+environment (`FORCE_COLOR`, `TERM`, `COLORTERM` and the like) and not by whether the output is a
+terminal. A piped or redirected run can therefore have escape sequences in it: set `FORCE_COLOR=0` for
+clean text.
 
 ## Selecting reporters
 
@@ -255,7 +256,10 @@ The five XML entities are escaped, `]]>` inside CDATA is split safely, and C0 co
 (an ANSI escape in an assertion message, say) are stripped — they are invalid in XML 1.0 even as a
 numeric reference, and would otherwise produce a document Jenkins rejects.
 
-Redirect it to a file with your shell: `npx tripwire --reporter xunit ... > results.xml`.
+Redirect it to a file with your shell: `npx tripwire --reporter xunit ... > results.xml`. With this
+reporter, or with `tap`, `json`, `json-stream`, `doc` or `markdown`, the CLI's own lines — the files it
+matched, its summary — go to stderr, so the file holds the report alone. What the tests themselves
+write with `console.log` still goes to stdout, and into the file.
 
 ### `json`
 

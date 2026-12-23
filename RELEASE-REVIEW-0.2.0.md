@@ -30,9 +30,9 @@ round's "Left" note there records what that round chose to leave as it is.
   `getKnownSymbol`; `globalThis` is behind a `typeof` guard in `core/globals.js`.
 - fdec769 is mechanically correct (for-of to `arrForEach` with `-1` early exit, `?.` removed,
   `strStartsWith`).
-- Dependency floors: installed `ts-utils` 0.21.1 / `ts-async` 0.7.0 equal the declared minimums,
+- Dependency floors: installed `ts-utils` 0.21.2 / `ts-async` 0.7.0 equal the declared minimums,
   raised from 0.1.8's 0.12.6 / 0.5.4, and everything used exists there (`ts-utils` was 0.20.1 at this
-  review; neither 0.21.0 nor 0.21.1 removes an export).
+  review; none of 0.21.0, 0.21.1 and 0.21.2 removes an export).
 - Packaging: `rush.json` marks globals `shouldPublish`; `publish-groups.json` lists core, globals,
   shim/chai; `core/.npmignore` includes `bin/**`, `globals.js`, `globals.d.ts`; all three packages
   have `license`, `repository`, `keywords`, `bugs`, README and a tracked LICENSE;

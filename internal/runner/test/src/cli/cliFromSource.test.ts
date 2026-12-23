@@ -73,8 +73,8 @@ const BROWSER_TS_CONFIG = { compilerOptions: TS_CONFIG.compilerOptions, include:
 
 const BROKEN = "export const broken: number = \"not a number\";\n";
 
-// TypeScript compiles the line with the syntax error to one of its own, a line further on than the file has it
-const SYNTAX_ERROR = "import { it } from \"@nevware21/tripwire\";\n\nit(\"never runs\", () => {\n    const = 5;\n});\n";
+// What TypeScript makes of it runs, with one of its two tests
+const SYNTAX_ERROR = "import { describe, it } from \"@nevware21/tripwire\";\ndescribe(\"lost\", () => {\n    it(\"one\", () => {\n    it(\"two\", () => {\n    });\n});\n";
 
 const WATCH_HELPER = "export const expected: number = 2;\n";
 
@@ -231,7 +231,30 @@ describe("tripwire cli, run from source", function () {
             loadError: makeProject("loadError", {
                 "test/load.test.ts": "throw new Error(\"broken at load\");\n"
             }),
-            syntaxNode: makeProject("syntaxNode", { "test/a.test.ts": SYNTAX_ERROR }),
+            syntaxNode: makeProject("syntaxNode", {
+                "test/a.test.ts": SYNTAX_ERROR,
+                "test/conflict.spec.ts": passing + "<<<<<<< HEAD\n=======\n>>>>>>> other\n",
+                // An identifier declared twice is an error of its types to TypeScript, which emits it
+                "test/twice.v8.ts": passing + "\nlet once: number = 1; let once: number = 2;\n"
+            }),
+            // A module of the reporter's that throws, for each of the events it can
+            badReporters: makeProject("badReporters", {
+                "test/a.test.js": [
+                    "const { describe, it, before } = require(\"@nevware21/tripwire\");",
+                    "describe(\"one\", () => {",
+                    "    before(() => {});",
+                    "    it(\"passes\", () => {});",
+                    "    it(\"fails\", () => { throw new Error(\"failed\"); });",
+                    "});",
+                    "describe(\"two\", () => {",
+                    "    it(\"passes too\", () => {});",
+                    "});",
+                    ""
+                ].join("\n"),
+                // The end of the run, whose type is the first of core's event types
+                "at-end.js": "exports.onDone = (evt, ctx) => { if (ctx.v.type === 0) { throw new Error(\"no folder for the report\"); } };\n",
+                "at-hook.js": "exports.onStart = (evt, ctx) => { if (ctx.v.hook) { throw new Error(\"the reporter fell over\"); } };\n"
+            }),
             // As Mocha does: a rejection nothing handles does not end the run, and an async describe closes
             // its suite as its callback returns
             rejections: makeProject("rejections", {
@@ -328,6 +351,27 @@ describe("tripwire cli, run from source", function () {
                 ].join("\n")
             }),
             empty: makeProject("empty", { "test/empty.test.ts": "export const nothing = true;\n" }),
+            // A test that asks the server its run started for a page, by this machine's name and by another
+            refused: makeProject("refused", {
+                "test/refused.test.js": [
+                    "const http = require(\"http\");",
+                    "const { it, assert, getCurrentHost } = require(\"@nevware21/tripwire\");",
+                    "function ask(host) {",
+                    "    const url = new URL(getCurrentHost().serverMgr.server.url);",
+                    "    return new Promise((resolve, reject) => {",
+                    "        http.get({ host: url.hostname, port: url.port, path: \"/page\", agent: false, headers: { host: host || url.host } }, (res) => {",
+                    "            res.resume();",
+                    "            res.on(\"end\", () => resolve(res.statusCode));",
+                    "        }).on(\"error\", reject);",
+                    "    });",
+                    "}",
+                    "it(\"asks the server\", async () => {",
+                    "    assert.equal(await ask(), 404);",
+                    "    assert.equal(await ask(\"other.example.com\"), 403);",
+                    "});",
+                    ""
+                ].join("\n")
+            }),
             // Nothing installed resolves @nevware21/tripwire, so the CLI falls back to tripwire's sources
             browserNoTripwire: makeProject("browserNoTripwire", BROWSER_FILES, BROWSER_TS_CONFIG, true),
             // The watch runs are left waiting on their files, so each has a project of its own. The
@@ -338,6 +382,7 @@ describe("tripwire cli, run from source", function () {
                 "test/helper.ts": WATCH_HELPER + "throw new Error(\"the helper is broken\");\n"
             }),
             watchNodeTypes: makeProject("watchNodeTypes", { "test/a.test.ts": WATCH_TEST, "test/helper.ts": WATCH_HELPER + BROKEN }),
+            watchNodeSyntax: makeProject("watchNodeSyntax", { "test/a.test.ts": WATCH_TEST, "test/helper.ts": WATCH_HELPER }),
             watchNodeStrict: makeProject("watchNodeStrict", { "test/a.test.ts": WATCH_TEST, "test/helper.ts": WATCH_HELPER }, {
                 compilerOptions: TS_CONFIG.compilerOptions,
                 files: [ "test/helper.ts" ]
@@ -380,11 +425,16 @@ describe("tripwire cli, run from source", function () {
         const manualReport = { summary: { total: 2, passed: 2, failed: 0, skipped: 0, pending: 0, duration: 1 } };
         const plan: Array<{ name: string, cwd: string, args: string[], report?: any, watch?: any, tty?: boolean, stubSpawn?: boolean, env?: any, execArgv?: string[] }> = [
             { name: "help", cwd: projects.pass, args: [ "--help" ] },
+            { name: "noArguments", cwd: projects.pass, args: [] },
             { name: "badOption", cwd: projects.pass, args: [ "--no-such-option" ] },
             { name: "pass", cwd: projects.pass, args: [ "test/**/*.test.ts", "--type-check", "--show-files", "--require", "./setup.js" ] },
             { name: "passAgain", cwd: projects.pass, args: [ "test/**/*.test.ts", "--type-check" ] },
             { name: "isolated", cwd: projects.pass, args: [ "test/**/*.test.ts", "--isolated-transpile", "--reporter", "dot" ] },
             { name: "noGrepMatch", cwd: projects.pass, args: [ "test/**/*.test.ts", "--grep", "nothing-matches-this" ] },
+            { name: "grepCase", cwd: projects.pass, args: [ "test/**/*.test.ts", "--grep", "ADDS" ] },
+            { name: "grepFlags", cwd: projects.pass, args: [ "test/**/*.test.ts", "--grep", "/ADDS/i" ] },
+            { name: "grepInvert", cwd: projects.pass, args: [ "test/**/*.test.ts", "--grep", "ADDS", "--invert" ] },
+            { name: "xunit", cwd: projects.pass, args: [ "test/**/*.test.ts", "--reporter", "xunit" ] },
             { name: "noFiles", cwd: projects.pass, args: [ "nothing/**/*.test.ts", "--ignore", "**/skip/**" ] },
             { name: "someMatch", cwd: projects.pass, args: [ "test/**/*.test.ts", "tset/**/*.test.ts", "test/{a,b}.test.ts", "--", "--trace-uncaught" ] },
             { name: "braces", cwd: projects.pass, args: [ "test/{pass,fail}.test.ts" ] },
@@ -393,6 +443,8 @@ describe("tripwire cli, run from source", function () {
             { name: "configured", cwd: projects.configured, args: [] },
             { name: "uncaught", cwd: projects.uncaught, args: [ "test/**/*.test.ts" ] },
             { name: "server", cwd: projects.pass, args: [ "test/**/*.test.ts", "--server", "--bind-address", "127.0.0.1" ] },
+            { name: "refused", cwd: projects.refused, args: [ "test/**/*.test.js", "--bind-address", "127.0.0.1" ] },
+            { name: "refusedXunit", cwd: projects.refused, args: [ "test/**/*.test.js", "--bind-address", "127.0.0.1", "--reporter", "xunit" ] },
             // Node reports the preload's rejection as the run waits for its server to start: to look a name up, as
             // for localhost, it waits on I/O, where for an address it does not wait at all
             { name: "preloadRejection", cwd: projects.pass, args: [ "test/**/*.test.ts", "--server", "--bind-address", "localhost", "--require", "./reject.js" ] },
@@ -407,6 +459,12 @@ describe("tripwire cli, run from source", function () {
             { name: "scopeStrict", cwd: projects.scope, args: [ "test/**/*.test.ts", "--strict-type-check" ] },
             { name: "loadError", cwd: projects.loadError, args: [ "test/**/*.test.ts" ] },
             { name: "syntaxNode", cwd: projects.syntaxNode, args: [ "test/**/*.test.ts" ] },
+            { name: "syntaxIsolated", cwd: projects.syntaxNode, args: [ "test/**/*.test.ts", "--isolated-transpile" ] },
+            { name: "syntaxConflict", cwd: projects.syntaxNode, args: [ "test/**/*.spec.ts" ] },
+            { name: "syntaxV8", cwd: projects.syntaxNode, args: [ "test/**/*.v8.ts" ] },
+            { name: "reporterAtEnd", cwd: projects.badReporters, args: [ "test/**/*.test.js", "--reporter", "./at-end.js" ] },
+            { name: "reporterAtEndNoServer", cwd: projects.badReporters, args: [ "test/**/*.test.js", "--reporter", "./at-end.js", "--no-server" ] },
+            { name: "reporterAtHook", cwd: projects.badReporters, args: [ "test/**/*.test.js", "--reporter", "spec,./at-hook.js" ] },
             { name: "rejections", cwd: projects.rejections, args: [ "test/**/*.test.ts" ] },
             { name: "rejectionsLoadError", cwd: projects.rejectionsLoadError, args: [ "test/**/*.test.ts" ] },
             // As though Node had been started with a mode of its own for them, which the runner leaves in charge
@@ -469,6 +527,17 @@ describe("tripwire cli, run from source", function () {
                     edits: [
                         { file: "test/helper.ts", text: WATCH_HELPER },
                         { file: "test/helper.ts", text: WATCH_HELPER + BROKEN },
+                        { file: "test/helper.ts", text: WATCH_HELPER }
+                    ]
+                }
+            },
+            {
+                name: "watchNodeSyntax",
+                cwd: projects.watchNodeSyntax,
+                args: [ "test/**/*.test.ts", "--watch" ],
+                watch: {
+                    edits: [
+                        { file: "test/helper.ts", text: WATCH_HELPER + "\nexport const more = [ 1, 2;\n" },
                         { file: "test/helper.ts", text: WATCH_HELPER }
                     ]
                 }
@@ -555,6 +624,12 @@ describe("tripwire cli, run from source", function () {
             assert.includes(out("help"), "coverage-report [--erased-coverage-mode <zero|full|ignore>]");
         });
 
+        it("fails with the usage when there is nothing to run, in the arguments or in a config file", () => {
+            assert.equal(run("noArguments").exitCode, 1);
+            assert.includes(out("noArguments"), "tripwire [options] <glob...>");
+            assert.includes(err("noArguments"), "No tests to run");
+        });
+
         it("rejects an unknown option with the usage", () => {
             assert.equal(run("badOption").exitCode, 1);
             assert.includes(err("badOption"), "--no-such-option");
@@ -590,7 +665,43 @@ describe("tripwire cli, run from source", function () {
 
         it("fails a run whose --grep matches nothing", () => {
             assert.equal(run("noGrepMatch").exitCode, 1);
-            assert.includes(err("noGrepMatch"), "No tests matched --grep nothing-matches-this. Check the pattern, or drop it to run the full suite.");
+            assert.includes(err("noGrepMatch"), "No tests matched --grep nothing-matches-this. Check the pattern, and its case, or drop it to run the full suite.");
+        });
+
+        it("minds the case of --grep, as Mocha does, unless it is given the flag not to", () => {
+            assert.equal(run("grepCase").exitCode, 1);
+            assert.includes(err("grepCase"), "No tests matched --grep ADDS.");
+
+            assert.equal(run("grepFlags").exitCode, 0, err("grepFlags"));
+            assert.includes(out("grepFlags"), "1 passing");
+
+            assert.equal(run("grepInvert").exitCode, 0, err("grepInvert"));
+            assert.includes(out("grepInvert"), "2 passing", "none of them is left out");
+        });
+
+        it("writes its own lines to stderr with a reporter whose output is a document", () => {
+            const text = out("xunit").trim();
+
+            assert.equal(run("xunit").exitCode, 0, err("xunit"));
+            assert.equal(text.indexOf("<"), 0, text);
+            assert.equal(text.substring(text.length - 12), "</testsuite>", text);
+            assert.includes(err("xunit"), "Matched 1 file(s)");
+            assert.includes(err("xunit"), "Run summary: total=2 passed=2");
+            assert.includes(out("passAgain"), "Matched 1 file(s)", "and to stdout again in the next run without one");
+        });
+
+        it("fails a run whose reporter throws as it ends, with its tests' results and the error", () => {
+            [ "reporterAtEnd", "reporterAtEndNoServer" ].forEach((name) => {
+                assert.equal(run(name).exitCode, 1, name);
+                assert.includes(err(name), "no folder for the report", name);
+                assert.includes(out(name) + err(name), "total=3 passed=2 failed=1", name);
+            });
+        });
+
+        it("fails a run whose reporter throws at a hook, which runs its tests all the same", () => {
+            assert.equal(run("reporterAtHook").exitCode, 1);
+            assert.includes(out("reporterAtHook"), "Hook failures (1 hook):");
+            assert.includes(err("reporterAtHook"), "the reporter fell over");
         });
 
         it("reports patterns that match no files as a user error", () => {
@@ -646,6 +757,19 @@ describe("tripwire cli, run from source", function () {
             assert.includes(out("server"), "Run summary: total=2 passed=2");
         });
 
+        it("says which name to allow when its server refuses a request, and nothing else of the server's", () => {
+            const refusal = "Refused GET /page: this server answers only to this machine's own names: it was reached as other.example.com" +
+                ", which is not one -- add that name with --allowed-host";
+
+            assert.equal(run("refused").exitCode, 0, out("refused") + err("refused"));
+            assert.equal(out("refused").split(refusal).length - 1, 1, out("refused"));
+            assert.equal(out("refused").indexOf("Server URL"), -1, "its address is not the run's to show");
+
+            assert.equal(run("refusedXunit").exitCode, 0, out("refusedXunit") + err("refusedXunit"));
+            assert.equal(err("refusedXunit").split(refusal).length - 1, 1, err("refusedXunit"));
+            assert.equal(out("refusedXunit").indexOf("Refused "), -1, "apart from the document the reporter writes to stdout");
+        });
+
         it("fails a run with a failing test, stopping at the first with --bail", () => {
             assert.equal(run("fail").exitCode, 1);
             assert.includes(out("fail"), "Run summary: total=3 passed=0 failed=1 skipped=2");
@@ -698,6 +822,15 @@ describe("tripwire cli, run from source", function () {
             assert.includes(failed, "Error: broken as it was saved");
         });
 
+        it("goes on with --watch when a file is saved with a syntax error, and runs again once it is mended", () => {
+            const text = out("watchNodeSyntax");
+            const helper = path.join(projects.watchNodeSyntax, "test", "helper.ts");
+
+            assert.equal(text.split("Watching ").length - 1, 3, text);
+            assert.equal(text.split("Run summary: total=1 passed=1").length - 1, 2, text);
+            assert.includes(err("watchNodeSyntax"), helper + ":3:27\nexport const more = [ 1, 2;\n", err("watchNodeSyntax"));
+        });
+
         it("goes on with --watch when the type-check fails, and runs again once the file at fault is mended", () => {
             const text = out("watchNodeTypes");
 
@@ -747,14 +880,32 @@ describe("tripwire cli, run from source", function () {
             assert.includes(out("nodeTty"), "Run summary: total=2 passed=2");
         });
 
-        it("says where a test file's syntax error is, in the file as it was written", () => {
+        it("fails a run for a test file with a syntax error, rather than run what TypeScript makes of it", () => {
             const file = path.join(projects.syntaxNode, "test", "a.test.ts");
-            const text = err("syntaxNode");
 
-            assert.equal(run("syntaxNode").exitCode, 1);
-            assert.includes(text, "Failed to load '" + file + "'\n" + file + ":4:", text);
-            assert.includes(text, "\n    const = 5;\n");
-            assert.includes(text, "SyntaxError: Unexpected token");
+            [ "syntaxNode", "syntaxIsolated" ].forEach((name) => {
+                const text = err(name);
+
+                assert.equal(run(name).exitCode, 1, name);
+                assert.includes(text, "Failed to load '" + file + "'\n" + file + ":7:1\n", text);
+                assert.includes(text, "SyntaxError: '}' expected. (TS1005)", text);
+                assert.includes(text, "to match the '{' token here: " + file + ":2:24", "the line it was opened on");
+                assert.equal(out(name).indexOf("passing"), -1, name);
+            });
+
+            const conflict = path.join(projects.syntaxNode, "test", "conflict.spec.ts");
+            assert.equal(run("syntaxConflict").exitCode, 1);
+            assert.includes(err("syntaxConflict"), conflict + ":10:1\n<<<<<<< HEAD\n^\n\nSyntaxError: Merge conflict marker encountered. (TS1185)", err("syntaxConflict"));
+        });
+
+        it("says where a syntax error only Node finds is, in the file as it was written", () => {
+            const file = path.join(projects.syntaxNode, "test", "twice.v8.ts");
+            const text = err("syntaxV8");
+
+            assert.equal(run("syntaxV8").exitCode, 1);
+            assert.includes(text, "Failed to load '" + file + "'\n" + file + ":11:", text);
+            assert.includes(text, "\nlet once: number = 1; let once: number = 2;\n");
+            assert.includes(text, "SyntaxError: Identifier 'once' has already been declared");
         });
 
         it("reports a test file that throws while loading", () => {

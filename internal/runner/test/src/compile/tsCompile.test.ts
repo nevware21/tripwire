@@ -103,6 +103,13 @@ describe("tsCompile helpers", () => {
             assert.deepEqual(roots, [ matched ]);
         });
 
+        it("should root at a matched .mts or .cts file", () => {
+            const mts = _write(dir, path.join("node", "m.test.mts"), "export const m = 1;\n");
+            const cts = _write(dir, path.join("node", "c.test.cts"), "export const c = 1;\n");
+
+            assert.deepEqual(_resolveCheckRoots(project.concat([ mts, cts ]), [ mts, cts ], "run", true), [ mts, cts ]);
+        });
+
         it("should match case-insensitively when the filesystem does", () => {
             const roots = _resolveCheckRoots(project, [ matched.toUpperCase() ], "run", false);
 
@@ -130,6 +137,8 @@ describe("tsCompile helpers", () => {
     describe("_isGlobalScopeFile", () => {
         it("should treat any declaration file as global scope", () => {
             assert.isTrue(_isGlobalScopeFile("/p/src/types.d.ts"));
+            assert.isTrue(_isGlobalScopeFile("/p/src/types.d.mts"));
+            assert.isTrue(_isGlobalScopeFile("/p/src/types.d.cts"));
         });
 
         it("should detect declare global / module / namespace", () => {
