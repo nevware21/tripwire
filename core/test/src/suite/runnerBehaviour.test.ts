@@ -366,6 +366,64 @@ describe("runner behaviour", () => {
             assert.equal(runner.getResults().passed, 0);
         });
 
+        /**
+         * How a run settles, or "waiting" when it has not within a second, as one that never does
+         */
+        function settled(runner: ITestRunner): Promise<any> {
+            return Promise.race([ runner.run().then(() => "resolved", (e) => e) as any, wait(1000).then(() => "waiting") ]);
+        }
+
+        /**
+         * A runner of one test, that passes, with a listener that throws as the run ends
+         */
+        function endFault(test: () => any, theError: any, onStart?: (event: ListenerEvent) => void): ITestRunner {
+            const runner = createTestRunner(build(() => {
+                selfDescribe("suite", () => {
+                    selfIt("runs", test);
+                });
+            }));
+
+            runner.addListener({
+                onStart: onStart as any,
+                onDone: (event: ListenerEvent) => {
+                    if (event === eListenerEvent.Run) {
+                        throw theError;
+                    }
+                }
+            });
+
+            return runner;
+        }
+
+        it("should reject the run when a listener throws as it ends, rather than never settle, however its tests ran", async () => {
+            const fault = new Error("could not write the results");
+            const tests: any[] = [ () => {}, () => wait(1) ];
+
+            for (let lp = 0; lp < tests.length; lp++) {
+                const runner = endFault(tests[lp], fault);
+
+                assert.strictEqual(await settled(runner), fault);
+                assert.equal(runner.getResults().passed, 1, "the results are still there to report");
+            }
+        });
+
+        it("should say what a listener threw as the run ended when it is no error", async () => {
+            const result = await settled(endFault(() => {}, undefined));
+
+            assert.equal(result.message, "A listener threw undefined, rather than an Error");
+        });
+
+        it("should reject with what stopped the run, rather than what a listener then threw as it ended", async () => {
+            const stopped = new Error("suite listener fault");
+            const result = await settled(endFault(() => {}, new Error("could not write the results"), (event) => {
+                if (event === eListenerEvent.Suite) {
+                    throw stopped;
+                }
+            }));
+
+            assert.strictEqual(result, stopped);
+        });
+
         it("should reject the run when a listener throws at the start of a suite reached asynchronously", async () => {
             const executed: string[] = [];
             const root = build(() => {
@@ -650,6 +708,48 @@ describe("runner behaviour", () => {
             const result = runner.getTestResult(root.suites[0].tests[0]);
             assert.equal(result.status, TestStatus.Failed);
             assert.equal(result.error.message, "listener exploded");
+        });
+
+        it("should list a listener's throw for a beforeAll hook with the hooks that failed, as no test has it", async () => {
+            const whens: string[] = [ "start", "end" ];
+
+            for (let lp = 0; lp < whens.length; lp++) {
+                const ran: string[] = [];
+                const root = build(() => {
+                    selfDescribe("one", () => {
+                        selfBefore("set up", () => {
+                            ran.push("before");
+                        });
+                        selfIt("not run", () => {
+                            ran.push("one");
+                        });
+                    });
+                    selfDescribe("two", () => {
+                        selfIt("run", () => {
+                            ran.push("two");
+                        });
+                    });
+                });
+
+                const runner = createTestRunner(root);
+                const explode = (event: ListenerEvent) => {
+                    if (event === eListenerEvent.Hook) {
+                        throw new Error("listener exploded");
+                    }
+                };
+                runner.addListener(whens[lp] === "start" ? { onStart: explode } : { onDone: explode });
+                await runner.run();
+
+                const results = runner.getResults();
+                assert.deepEqual(ran, whens[lp] === "start" ? [ "two" ] : [ "before", "two" ]);
+                assert.equal(results.skipped, 1, "the test it was to set up for");
+                assert.equal(results.passed, 1);
+                assert.equal(results.hookFailures.length, 1, "or nothing would say why that one did not run");
+                assert.equal(results.hookFailures[0].message, "listener exploded");
+                assert.equal(results.hookFailures[0].name, "set up");
+                assert.equal(results.hookFailures[0].group, "beforeAll");
+                assert.equal(results.hookFailures[0].suite, "root > one");
+            }
         });
 
         it("should abort when the listener aborts at the end of a hook", async () => {
@@ -1391,6 +1491,100 @@ describe("runner behaviour", () => {
             const changed = [250, 260, 2];
             assert.deepEqual(seen, [defaults, [150, 160, 7], defaults, changed, slower, changed, slower, changed, defaults, defaults]);
             assert.deepEqual(names, [undefined, undefined, "one", "one", "one", "one", "one", "one", "two", undefined]);
+        });
+
+        it("should keep what a hook or a test sets with timeout and slow its own, as Mocha does, and start each with the suite's", async () => {
+            const seen: any = {};
+            function see(self: ITestContext, name: string): void {
+                (seen[name] || (seen[name] = [])).push([self.timeout(), self.slow()]);
+            }
+
+            /** Notes what it starts with, and then sets its own */
+            function setter(name: string, ms: number): any {
+                return function (this: ITestContext) {
+                    see(this, name);
+                    this.timeout(ms).slow(ms + 1);
+                    see(this, name);
+                };
+            }
+
+            const root = build(() => {
+                selfDescribe("suite", function (this: any) {
+                    this.timeout(700);
+                    this.slow(70);
+
+                    selfBefore(setter("before 1", 101));
+                    selfBefore(setter("before 2", 102));
+                    selfBeforeEach(setter("beforeEach 1", 103));
+                    selfBeforeEach(setter("beforeEach 2", 104));
+                    selfIt("one", setter("test", 105));
+                    selfAfterEach(setter("afterEach 1", 106));
+                    selfAfterEach(setter("afterEach 2", 107));
+                    selfAfter(setter("after 1", 108));
+                    selfAfter(setter("after 2", 109));
+                });
+            });
+
+            const runner = createTestRunner(root);
+            await runner.run();
+
+            assert.equal(runner.getResults().passed, 1);
+            const expected: any = {};
+            arrForEach([ "before 1", "before 2", "beforeEach 1", "beforeEach 2", "test", "afterEach 1", "afterEach 2", "after 1", "after 2" ], (name, idx) => {
+                expected[name] = [ [ 700, 70 ], [ 101 + idx, 102 + idx ] ];
+            });
+            assert.deepEqual(seen, expected);
+            assert.equal(root.suites[0].tests[0].slow, 106, "the test's own, and not the afterEach hooks'");
+        });
+
+        it("should time what runs after a hook, or a test, that lifted its limit", async () => {
+            const slowly = () => wait(60);
+            const lifted = function (this: ITestContext) {
+                this.timeout(0);
+            };
+            const root = build(() => {
+                selfDescribe("by a beforeEach", function (this: any) {
+                    this.timeout(10);
+                    selfBeforeEach(lifted);
+                    selfIt("too long", slowly);
+                });
+                selfDescribe("by the test", function (this: any) {
+                    this.timeout(10);
+                    selfIt("lifts it", lifted);
+                    selfAfterEach("too long", slowly);
+                });
+            });
+
+            const runner = createTestRunner(root);
+            await runner.run();
+
+            const first = runner.getTestResult(root.suites[0].tests[0]);
+            assert.equal(first.status, TestStatus.Failed);
+            assert.equal(first.error.message, "Timeout of 10ms exceeded");
+
+            const results = runner.getResults();
+            assert.equal(results.hookFailures.length, 1);
+            assert.equal(results.hookFailures[0].name, "too long");
+            assert.isTrue(results.hookFailures[0].timedOut);
+        });
+
+        it("should retry a test as many times as its beforeEach asked for", async () => {
+            let attempts = 0;
+            const root = build(() => {
+                selfDescribe("suite", () => {
+                    selfBeforeEach(function (this: ITestContext) {
+                        this.retries(2);
+                    });
+                    selfIt("passes at its third", () => {
+                        attempts++;
+                        assert.equal(attempts, 3);
+                    });
+                });
+            });
+
+            const runner = createTestRunner(root);
+            await runner.run();
+            assert.equal(runner.getResults().passed, 1);
         });
 
         it("should refresh the timer when an asynchronous test re-applies its current timeout", async () => {

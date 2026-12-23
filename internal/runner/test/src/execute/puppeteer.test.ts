@@ -126,6 +126,7 @@ describe("execute puppeteer", function () {
         modules: { "/proj/test/a.test.js": "exports.a = 1;\n" },
         entryIds: [ "/proj/test/a.test.js" ],
         tripwireModuleId: "/__tripwire__/tripwire.js",
+        requires: {},
         coverageOnlyIds: [],
         moduleUrls: { "/proj/test/a.test.js": "/test/a.test.js" },
         rawAssets: {},

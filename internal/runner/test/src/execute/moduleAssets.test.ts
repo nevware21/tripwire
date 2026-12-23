@@ -69,15 +69,15 @@ describe("execute moduleAssets", () => {
             assert.deepEqual(_buildModuleAssetRegistry({ "/proj/src/unserved.ts": "exports.x = 1;" }, urls), {});
         });
 
-        it("points each require of a served module at its url, leaving the rest alone", () => {
-            const registry = _buildModuleAssetRegistry({
-                "/proj/src/a.ts": "const b = require(\"/proj/src/b.ts\");\nconst fs = require(\"fs\");\nconst odd = require(\"bad\\q\");\n"
-            }, urls);
+        it("says beside a module what each served one it requires is registered as, and serves its own text as it is", () => {
+            const code = "const b = require(\"./b\");\nconst fs = require(\"fs\");\nconst text = \"require('./b') of /proj/src/b.ts\";";
+            const registry = _buildModuleAssetRegistry({ "/proj/src/a.ts": code, "/proj/src/b.ts": "exports.b = 2;" }, urls, undefined, {
+                "/proj/src/a.ts": { "./b": "/proj/src/b.ts", "./unserved": "/proj/src/unserved.ts" },
+                "/proj/src/b.ts": {}
+            });
 
-            const body = registry["/src/a.js"];
-            assert.includes(body, "require(\"/src/b.js\")");
-            assert.includes(body, "require(\"fs\")");
-            assert.includes(body, "require(\"bad\\q\")", "an id that is not valid JSON is kept");
+            assert.equal(registry["/src/a.js"], "__tripwireDefine__(\"/src/a.js\", " + DEFINE_ARGS + code + "\n}, {\"./b\":\"/src/b.js\"});\n");
+            assert.equal(registry["/src/b.js"], "__tripwireDefine__(\"/src/b.js\", " + DEFINE_ARGS + "exports.b = 2;\n});\n", "nothing for one that requires none");
         });
 
         it("moves an inline source map to its own asset, shifted for the define line", () => {
@@ -103,14 +103,14 @@ describe("execute moduleAssets", () => {
     describe("_buildBundledModuleAsset", () => {
         it("defines every served module in one bundle, without a map when none had one", () => {
             const bundle = _buildBundledModuleAsset({
-                "/proj/src/a.ts": "exports.a = require(\"/proj/src/b.ts\");\n//# sourceMappingURL=a.js.map",
+                "/proj/src/a.ts": "exports.a = require(\"./b\");\n//# sourceMappingURL=a.js.map",
                 "/proj/src/b.ts": "exports.b = 2;\n",
                 "/proj/src/unserved.ts": "exports.x = 1;"
-            }, urls, "/__tripwire__/bundle.js");
+            }, urls, "/__tripwire__/bundle.js", undefined, { "/proj/src/a.ts": { "./b": "/proj/src/b.ts" } });
 
             assert.isNull(bundle.map);
             assert.equal(bundle.code,
-                "__tripwireDefine__(\"/src/a.js\", " + DEFINE_ARGS + "exports.a = require(\"/src/b.js\");\n});\n" +
+                "__tripwireDefine__(\"/src/a.js\", " + DEFINE_ARGS + "exports.a = require(\"./b\");\n}, {\"./b\":\"/src/b.js\"});\n" +
                 "__tripwireDefine__(\"/src/b.js\", " + DEFINE_ARGS + "exports.b = 2;\n});\n");
         });
 

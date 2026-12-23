@@ -66,6 +66,12 @@ export interface AssertionFatal<T> extends AssertionFailure<T> {
  */
 export interface AssertionFatalConstructor<T> extends AssertionFailureConstructor<T> {
     /**
+     * What an `instanceof` narrows an error to.
+     * @since 0.2.0
+     */
+    readonly prototype: AssertionFatal<any>;
+
+    /**
      * Creates a new `AssertionFatal` with the given message and properties.
      * @constructor
      * @param message - The message for the error.

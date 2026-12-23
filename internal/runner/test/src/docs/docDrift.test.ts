@@ -8,6 +8,7 @@
 
 import * as fs from "fs";
 import * as path from "path";
+import { execFileSync } from "child_process";
 import { assert, expect } from "@nevware21/tripwire";
 import * as tripwire from "@nevware21/tripwire";
 import { _parseArgs } from "../../../src/cli/parseArgs";
@@ -342,6 +343,60 @@ describe("documentation drift guards", () => {
      * -b` were documented and parsed yet missing from `--help`. `tripwire.ts` cannot be required from a
      * plain node test (see parseArgs.ts's header), so its source text is read instead.
      */
+    describe("what the guides say to write", () => {
+        // Each paragraph, list item, table row and line of code of what is published for a user to follow
+        function published(): Array<{ file: string, text: string }> {
+            const found: Array<{ file: string, text: string }> = [];
+
+            function add(file: string) {
+                fs.readFileSync(file, "utf8").split(/\r?\n(?=\s*(?:\r?\n|[-|] ))/).forEach((text) => found.push({ file: path.relative(_repoRoot, file), text: text }));
+            }
+
+            function walk(dir: string) {
+                fs.readdirSync(dir, { withFileTypes: true }).forEach((entry) => {
+                    const full = path.join(dir, entry.name);
+                    if (entry.isDirectory() && entry.name !== "typedoc") {
+                        walk(full);
+                    } else if (/\.md$/.test(entry.name)) {
+                        add(full);
+                    }
+                });
+            }
+
+            add(path.join(_repoRoot, "README.md"));
+            add(path.join(_repoRoot, "core", "README.md"));
+            walk(path.join(_repoRoot, "docs"));
+
+            return found;
+        }
+
+        function offending(matcher: RegExp, unless?: RegExp): string[] {
+            return published().filter((part) => matcher.test(part.text) && !(unless && unless.test(part.text))).map((part) => part.file + ": " + part.text.trim());
+        }
+
+        it("should import the globals in the form an ES module can load, which has the .js", () => {
+            assert.deepEqual(offending(/import \\?["']@nevware21\/tripwire\/globals\\?["']/), []);
+
+            const out = execFileSync(process.execPath, [ "--input-type=module", "-e", "import \"@nevware21/tripwire/globals.js\"; console.log(typeof describe, typeof expect);" ],
+                { cwd: path.join(_repoRoot, "internal", "runner"), encoding: "utf8" });
+            assert.equal(out.trim(), "function function");
+        });
+
+        it("should not suggest a glob with a list in braces, which matches nothing", () => {
+            assert.deepEqual(offending(/\*\.\{\w+,[\w,]+\}/, /not expanded/), []);
+        });
+
+        it("should name what nyc needs to read the TypeScript no test loads wherever it has \"all\" on", () => {
+            assert.deepEqual(offending(/"all": true/, /@istanbuljs\/nyc-config-typescript/), []);
+            assert.isTrue(published().some((part) => /"all": true/.test(part.text)));
+        });
+
+        it("should not say that --grep ignores the case", () => {
+            assert.isFalse(_parse([ "spec.ts", "--grep", "Login" ]).grep[0].test("login"));
+            assert.deepEqual(offending(/grep[\s\S]*case-insensitive|case-insensitive[\s\S]*grep/), []);
+        });
+    });
+
     describe("the --help text", () => {
         function _usageSource(): string {
             const source = fs.readFileSync(path.join(_repoRoot, "internal", "runner", "src", "tripwire.ts"), "utf8");

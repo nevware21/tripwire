@@ -7,7 +7,7 @@
  */
 
 import * as fs from "fs";
-import { arrForEach } from "@nevware21/ts-utils";
+import { arrForEach, objKeys } from "@nevware21/ts-utils";
 import { CoverageData, CoverageEntry, ICoverageFilter, ICoverageInstrumenter, ICoverageProvider, ICoverageReporter } from "./interfaces";
 import { DefaultCoverageFilter } from "./filter";
 import { createInstrumenter, extractSourceMap } from "./instrumenter";
@@ -152,7 +152,7 @@ export class DefaultCoverageProvider implements ICoverageProvider {
         // `require()` the runner/suite/reporter modules themselves -- describe/it/etc. reach
         // them only through the globals this module's own bootstrap installs (see
         // setTripwireGlobals) -- so without also seeding from tripwireModuleId here, this
-        // purely-static require()-text walk can never discover runner.ts/suite.ts/
+        // purely-static walk of what each module requires can never discover runner.ts/suite.ts/
         // consoleReporter.ts/etc. at all: they'd be left un-instrumented (not just "0%
         // covered", genuinely never given coverage counters), and the run-level zero-fill
         // pass (fillUninstrumentedFiles) would then report them as 0% regardless of whether
@@ -180,22 +180,15 @@ export class DefaultCoverageProvider implements ICoverageProvider {
             if (!moduleId) {
                 continue;
             }
-            const source = payload.modules[moduleId];
-            if (!source) {
-                continue;
-            }
 
-            source.replace(
-                /require\s*\(\s*["']([^"']+)["']\s*\)/g,
-                (_match: string, depId: string) => {
-                    const dep = String(depId);
-                    if (!reachable[dep]) {
-                        reachable[dep] = true;
-                        queue.push(dep);
-                    }
-                    return _match;
+            const requires = (payload.requires || {})[moduleId] || {};
+            arrForEach(objKeys(requires), (spec) => {
+                const dep = requires[spec];
+                if (!reachable[dep]) {
+                    reachable[dep] = true;
+                    queue.push(dep);
                 }
-            );
+            });
         }
 
         const instrumentedModules: { [id: string]: string } = {};

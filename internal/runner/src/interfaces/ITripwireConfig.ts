@@ -232,7 +232,8 @@ export interface ITripwireConfig {
     retries?: number;
 
     /**
-     * Grep patterns (strings; compiled to RegExp with `i` flag).
+     * Grep patterns (strings; compiled to RegExp), which mind the case, as Mocha's do. One written as
+     * `/pattern/flags` has those flags: `/pattern/i` ignores it.
      * CLI `--grep` patterns are appended after config file patterns.
      */
     grep?: string[];
@@ -505,7 +506,7 @@ export interface ITripwireConfig {
      * Serve the browser/worker module graph as a single concatenated bundle (one script
      * tag / `importScripts()` call) instead of one network request per module. Each module
      * is still wrapped and registered exactly the same way (`__tripwireDefine__(url,
-     * factory)`), so `require()` resolution and coverage instrumentation are unaffected
+     * factory, requires)`), so `require()` resolution and coverage instrumentation are unaffected
      * either way -- and the bundle carries one composite source map (built from every
      * module's own map, each shifted to its real position in the bundle; see
      * `moduleAssets.ts`'s `_buildBundledModuleAsset`) rather than dropping mapping data, so

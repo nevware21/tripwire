@@ -70,6 +70,13 @@ export interface AssertionError<T> extends TripwireError<T> {
 export interface AssertionErrorConstructor<T> extends TripwireErrorConstructor<T> {
 
     /**
+     * What an `instanceof` narrows an error to: with none of its own it was the base `TripwireError`, which has
+     * neither the `actual` nor the `expected` value.
+     * @since 0.2.0
+     */
+    readonly prototype: AssertionError<any>;
+
+    /**
      * Creates a new `AssertionError` with the given message and properties.
      *
      * @param message - The message for the error.

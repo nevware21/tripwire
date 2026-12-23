@@ -9,6 +9,7 @@
 import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
+import { _logStream } from "../execute/runLog";
 
 /**
  * Builds one `--reporter <name>` pair per configured reporter (nyc's own convention for
@@ -72,7 +73,7 @@ export function _spawnNycReport(cwd: string, reportArgs: string[], label: string
         const result = spawnSync(
             process.execPath,
             [nycPath, "report", "--cwd", _nycCwd(cwd), ...reportArgs],
-            { cwd, stdio: "inherit" }
+            { cwd, stdio: [ "inherit", _logStream(), "inherit" ] }
         );
 
         if (result.status !== 0) {

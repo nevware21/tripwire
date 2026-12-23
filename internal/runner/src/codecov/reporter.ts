@@ -12,6 +12,7 @@ import * as path from "path";
 import { brightCyan, gray } from "@nevware21/chromacon";
 import { arrIndexOf } from "@nevware21/ts-utils";
 import { CoverageData, ICoverageReporter } from "./interfaces";
+import { _logLine } from "../execute/runLog";
 import { _buildReporterArgs, _spawnNycReport } from "./nycReport";
 
 // The name nyc's json reporter gives the file too, and the one the tools that merge coverage look for
@@ -75,7 +76,7 @@ export class NycCoverageReporter implements ICoverageReporter {
                 console.warn("The positions in the " + targetFolder + " coverage file are those of the compiled code: mapping them back to the source files takes nyc.");
             }
 
-            console.log(gray("Wrote coverage:"), brightCyan(coverageFile));
+            _logLine(gray("Wrote coverage:"), brightCyan(coverageFile));
         } catch (e: any) {
             console.warn(
                 "Failed to write " + targetFolder + " coverage file: " +

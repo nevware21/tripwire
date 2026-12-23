@@ -8,6 +8,7 @@
 
 import * as path from "path";
 import { arrForEach } from "@nevware21/ts-utils";
+import { _isTypeScriptFile } from "./containsTypeScript";
 
 /**
  * Reconciles *what `--type-check` checked* with *what the run is about to execute*.
@@ -79,7 +80,7 @@ export function _findUncheckedFiles(matchedFiles: string[], projectFileNames: st
     let checked = 0;
 
     arrForEach(matchedFiles || [], (filePath) => {
-        if (!/\.tsx?$/i.test(filePath)) {
+        if (!_isTypeScriptFile(filePath)) {
             return;
         }
 
