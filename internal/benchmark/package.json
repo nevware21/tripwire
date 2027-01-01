@@ -37,8 +37,9 @@
         "karma-mocha": "2.0.1",
         "karma-spec-reporter": "0.0.36",
         "karma-typescript": "5.5.4",
-        "puppeteer": "^25.1.0",
+        "puppeteer": "^26.0.0",
         "ts-mocha": "10.1.0",
         "typescript": "~5.2.2"
     }
 }
+
